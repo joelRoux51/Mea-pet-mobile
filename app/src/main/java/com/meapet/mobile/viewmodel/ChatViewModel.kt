@@ -21,14 +21,32 @@ import com.meapet.mobile.client.exception.ApiException
 import com.meapet.mobile.core.LocaleHelper
 import com.meapet.mobile.core.getStringOrFallback
 import com.meapet.mobile.core.undoWindowMs
+import com.meapet.mobile.live2d.DeskBuddyAccent
+import com.meapet.mobile.live2d.DeskBuddyAccessory
+import com.meapet.mobile.live2d.DeskBuddyBeepType
+import com.meapet.mobile.live2d.DeskBuddyCalendarHelper
+import com.meapet.mobile.live2d.DeskBuddyCompanionEngine
+import com.meapet.mobile.live2d.DeskBuddyCompanionLine
+import com.meapet.mobile.live2d.DeskBuddyIdleActivity
+import com.meapet.mobile.live2d.DeskBuddyReminder
+import com.meapet.mobile.live2d.DeskBuddySoundEngine
+import com.meapet.mobile.live2d.DeskBuddyWeatherService
 import com.meapet.mobile.live2d.Live2dDelegate
+import com.meapet.mobile.live2d.Live2dEmotion
 import com.meapet.mobile.live2d.Live2dManager
+import com.meapet.mobile.live2d.Live2dModelStore
 import com.meapet.mobile.memory.MemoryManager
 import com.meapet.mobile.memory.MemoryStats
+import com.meapet.mobile.settings.SettingsKeys
 import com.meapet.mobile.telegram.LocalWebhookServer
+import com.meapet.mobile.tts.TtsManager
 import com.meapet.mobile.update.UpdateCheckResult
 import com.meapet.mobile.update.UpdateChecker
+import java.time.LocalDateTime
+import java.util.Locale
+import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 
 /**
@@ -86,6 +105,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** 角色上方对话气泡的自动消失定时任务。 */
     private var characterBubbleJob: Job? = null
 
+    /** 天气与日程刷新任务。 */
+    private var weatherRefreshJob: Job? = null
+
+    /** 用户手动添加的快速提醒（与系统日历合并展示）。 */
+    private var localReminders: List<DeskBuddyReminder> = emptyList()
+    private var calendarReminders: List<DeskBuddyReminder> = emptyList()
+    private var nextWellnessHydration: Boolean = true
+
     /** 本机撤销窗口时长（无障碍开启时由系统建议值延长）。 */
     private val undoWindow: Long by lazy { undoWindowMs(getApplication()) }
 
@@ -97,6 +124,140 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        val initModelId = container.settingsManager.getActiveLive2dModel() ?: SettingsKeys.Defaults.ACTIVE_LIVE2D_MODEL
+        val initKey = container.settingsManager.getApiKey() ?: ""
+        val initAutoSwitch = container.settingsManager.isDeskBuddyAutoSwitchEnabled()
+        val initAlitaRelay = container.settingsManager.isDeskBuddyAlitaRelayEnabled()
+        val initBeeps = container.settingsManager.isDeskBuddyBeepsEnabled()
+        val initWeatherCity = container.settingsManager.getDeskBuddyWeatherCity() ?: SettingsKeys.Defaults.DESK_BUDDY_WEATHER_CITY
+        val initRemindersRaw = container.settingsManager.getDeskBuddyRemindersJson() ?: SettingsKeys.Defaults.DESK_BUDDY_REMINDERS_JSON
+        val initOledColor = container.settingsManager.getDeskBuddyOledColor() ?: SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR
+        val initAccessory = container.settingsManager.getDeskBuddyAccessory() ?: SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY
+        val initWellness = container.settingsManager.isDeskBuddyWellnessEnabled()
+        localReminders = DeskBuddyCalendarHelper.decodeReminders(initRemindersRaw)
+        Live2dManager.getInstance().let { mgr ->
+            mgr.deskBuddyPreferredAccent = DeskBuddyAccent.fromPref(initOledColor)
+            mgr.deskBuddyAccessory = DeskBuddyAccessory.fromPref(initAccessory)
+        }
+        _state.update {
+            it.copy(
+                activeLive2dModelId = initModelId,
+                deskBuddyAutoSwitch = initAutoSwitch,
+                deskBuddyAlitaRelay = initAlitaRelay,
+                deskBuddyBeepsEnabled = initBeeps,
+                deskBuddyWeatherCity = initWeatherCity,
+                deskBuddyReminders = mergeReminders(localReminders, calendarReminders),
+                deskBuddyOledColor = initOledColor,
+                deskBuddyAccessory = initAccessory,
+                deskBuddyWellnessEnabled = initWellness,
+                hasApiKey = initKey.isNotBlank(),
+                lastDeskBuddyModelId = if (isDeskBuddyModelId(initModelId)) initModelId else it.lastDeskBuddyModelId
+            )
+        }
+        syncNextReminderToManager()
+
+        // Subscribe Desk Buddy / model flows safely (null-safe for mocked unit test settingsManager)
+        container.settingsManager.activeLive2dModelFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { id ->
+                    _state.update { cur ->
+                        cur.copy(
+                            activeLive2dModelId = id,
+                            lastDeskBuddyModelId = if (isDeskBuddyModelId(id)) id else cur.lastDeskBuddyModelId
+                        )
+                    }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyAutoSwitchFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { enabled ->
+                    Live2dManager.getInstance().deskBuddyAutoSwitch = enabled
+                    _state.update { it.copy(deskBuddyAutoSwitch = enabled) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyAlitaRelayFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { enabled ->
+                    Live2dManager.getInstance().deskBuddyAlitaRelay = enabled
+                    _state.update { it.copy(deskBuddyAlitaRelay = enabled) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyBeepsFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { enabled ->
+                    DeskBuddySoundEngine.enabled = enabled
+                    Live2dManager.getInstance().deskBuddyBeepsEnabled = enabled
+                    _state.update { it.copy(deskBuddyBeepsEnabled = enabled) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyWeatherCityFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { city ->
+                    _state.update { it.copy(deskBuddyWeatherCity = city) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyRemindersJsonFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { raw ->
+                    localReminders = DeskBuddyCalendarHelper.decodeReminders(raw)
+                    val merged = mergeReminders(localReminders, calendarReminders)
+                    _state.update { it.copy(deskBuddyReminders = merged) }
+                    syncNextReminderToManager()
+                }
+            }
+        }
+        container.settingsManager.apiKeyFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { key ->
+                    _state.update { it.copy(hasApiKey = key.isNotBlank()) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyOledColorFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { colorId ->
+                    Live2dManager.getInstance().deskBuddyPreferredAccent = DeskBuddyAccent.fromPref(colorId)
+                    _state.update { it.copy(deskBuddyOledColor = colorId) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyAccessoryFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { accId ->
+                    Live2dManager.getInstance().deskBuddyAccessory = DeskBuddyAccessory.fromPref(accId)
+                    _state.update { it.copy(deskBuddyAccessory = accId) }
+                }
+            }
+        }
+        container.settingsManager.deskBuddyWellnessFlow?.let { flow ->
+            viewModelScope.launch {
+                flow.collect { enabled ->
+                    _state.update { it.copy(deskBuddyWellnessEnabled = enabled) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            Live2dManager.getInstance().guardAlertFlow.collect { alert ->
+                _state.update { cur ->
+                    cur.copy(
+                        deskBuddyGuardAlertActive = true,
+                        deskBuddyGuardAlertCount = cur.deskBuddyGuardAlertCount + 1
+                    )
+                }
+                val line = DeskBuddyCompanionEngine.deskGuardAlertLine(
+                    timeHm = alert.timeHm,
+                    isAudioTrigger = alert.isAudioTrigger,
+                    langCode = resolveLanguageCode()
+                )
+                presentDeskBuddyLine(line)
+            }
+        }
+
         // 初始化时从 ConversationManager 加载已有消息
         val existingMessages = chatService.getHistory()
         if (existingMessages.isNotEmpty()) {
@@ -314,6 +475,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             is ChatEvent.DismissError -> dismissError()
             is ChatEvent.DismissUpdateNotice -> dismissUpdateNotice()
             is ChatEvent.DismissCharacterBubble -> dismissCharacterBubble()
+            is ChatEvent.ToggleDeskBuddyClock -> toggleDeskBuddyClock()
+            is ChatEvent.CycleDeskBuddyStyle -> cycleDeskBuddyStyle()
+            is ChatEvent.ToggleDeskBuddyAutoSwitch -> toggleDeskBuddyAutoSwitch()
+            is ChatEvent.ToggleDeskBuddyFocus -> toggleDeskBuddyFocus()
+            is ChatEvent.ResetDeskBuddyFocus -> resetDeskBuddyFocus()
+            is ChatEvent.TickDeskBuddyFocus -> tickDeskBuddyFocus()
+            is ChatEvent.TriggerAlitaCheckIn -> triggerAlitaCheckIn(event.manual)
+            is ChatEvent.SwitchDeskBuddyAndAlita -> switchDeskBuddyAndAlita()
+            is ChatEvent.SetDeskBuddyMicActive -> setDeskBuddyMicActive(event.active)
+            is ChatEvent.TriggerDeskBuddyBriefing -> triggerDeskBuddyBriefing()
+            is ChatEvent.TriggerMicWakeReaction -> triggerMicWakeReaction()
+            is ChatEvent.CycleDeskBuddyActivity -> cycleDeskBuddyActivity(event.activity)
+            is ChatEvent.OpenRemindersDialog -> openRemindersDialog()
+            is ChatEvent.DismissRemindersDialog -> dismissRemindersDialog()
+            is ChatEvent.AddQuickReminder -> addQuickReminder(event.title, event.timeHm)
+            is ChatEvent.ToggleQuickReminder -> toggleQuickReminder(event.id)
+            is ChatEvent.DeleteQuickReminder -> deleteQuickReminder(event.id)
+            is ChatEvent.RefreshWeatherAndReminders -> refreshWeatherAndReminders()
+            is ChatEvent.CycleDeskBuddyOledColor -> cycleDeskBuddyOledColor()
+            is ChatEvent.CycleDeskBuddyAccessory -> cycleDeskBuddyAccessory()
+            is ChatEvent.ToggleDeskBuddyGuard -> toggleDeskBuddyGuard()
+            is ChatEvent.ToggleDeskBuddyBeatVisualizer -> toggleDeskBuddyBeatVisualizer()
+            is ChatEvent.TriggerWellnessCheck -> triggerWellnessCheck(event.isHydration)
         }
     }
 
@@ -658,6 +842,401 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(messages = it.messages.filterNot { m -> m.id == msgId })
         }
+    }
+
+    // ── Desk Buddy Companion Actions ─────────────────────────────────────────
+
+    private fun isDeskBuddyModelId(id: String): Boolean {
+        return id == Live2dModelStore.DESK_BUDDY_PIXEL_MODEL_ID ||
+            id == Live2dModelStore.DESK_BUDDY_VECTOR_MODEL_ID ||
+            id == Live2dModelStore.DESK_BUDDY_ALITA_EYES_MODEL_ID
+    }
+
+    private fun resolveLanguageCode(): String {
+        val raw = container.settingsManager.getAppLanguage().orEmpty()
+        return if (raw.isBlank() || raw == SettingsKeys.Defaults.APP_LANGUAGE) {
+            Locale.getDefault().language.ifBlank { "fr" }
+        } else {
+            raw
+        }
+    }
+
+    private fun toggleDeskBuddyClock() {
+        val next = !_state.value.deskBuddyClockPinned
+        Live2dManager.getInstance().deskBuddyClockPinned = next
+        _state.update { it.copy(deskBuddyClockPinned = next) }
+    }
+
+    private fun cycleDeskBuddyStyle() {
+        val nextOffset = Live2dManager.getInstance().cycleDeskBuddyStyle()
+        _state.update { it.copy(deskBuddyStyleOffset = nextOffset) }
+    }
+
+    private fun toggleDeskBuddyAutoSwitch() {
+        val next = !_state.value.deskBuddyAutoSwitch
+        Live2dManager.getInstance().deskBuddyAutoSwitch = next
+        _state.update { it.copy(deskBuddyAutoSwitch = next) }
+        viewModelScope.launch {
+            container.settingsManager.setDeskBuddyAutoSwitch(next)
+        }
+    }
+
+    private fun toggleDeskBuddyFocus() {
+        val cur = _state.value
+        val nextRunning = !cur.deskBuddyFocusRunning
+        val nextSec = if (nextRunning && cur.deskBuddyFocusRemainingSec <= 0) {
+            DeskBuddyCompanionEngine.FOCUS_DURATION_SECONDS
+        } else {
+            cur.deskBuddyFocusRemainingSec
+        }
+        Live2dManager.getInstance().deskBuddyFocusActive = nextRunning
+        _state.update {
+            it.copy(
+                deskBuddyFocusRunning = nextRunning,
+                deskBuddyFocusRemainingSec = nextSec
+            )
+        }
+    }
+
+    private fun resetDeskBuddyFocus() {
+        Live2dManager.getInstance().deskBuddyFocusActive = false
+        _state.update {
+            it.copy(
+                deskBuddyFocusRunning = false,
+                deskBuddyFocusRemainingSec = DeskBuddyCompanionEngine.FOCUS_DURATION_SECONDS
+            )
+        }
+    }
+
+    private fun tickDeskBuddyFocus() {
+        val cur = _state.value
+        if (!cur.deskBuddyFocusRunning) return
+        val nextSec = (cur.deskBuddyFocusRemainingSec - 1).coerceAtLeast(0)
+        if (nextSec == 0) {
+            Live2dManager.getInstance().deskBuddyFocusActive = false
+            _state.update {
+                it.copy(
+                    deskBuddyFocusRunning = false,
+                    deskBuddyFocusRemainingSec = 0
+                )
+            }
+            DeskBuddySoundEngine.play(DeskBuddyBeepType.FOCUS_DONE, bypassCooldown = true)
+            presentDeskBuddyLine(DeskBuddyCompanionEngine.pomodoroCompleteReaction(resolveLanguageCode()))
+        } else {
+            _state.update { it.copy(deskBuddyFocusRemainingSec = nextSec) }
+        }
+    }
+
+    private fun triggerAlitaCheckIn(manual: Boolean) {
+        if (_state.value.isLoading) return
+        val langCode = resolveLanguageCode()
+        val now = LocalDateTime.now()
+        val batteryPct = Live2dManager.getInstance().deskBuddyBatteryPct
+        val hasKey = (container.settingsManager.getApiKey() ?: "").isNotBlank()
+
+        if (manual && hasKey) {
+            val prompt = DeskBuddyCompanionEngine.buildAlitaCheckInPrompt(now, batteryPct, langCode)
+            sendMessage(prompt)
+            return
+        }
+
+        val line = DeskBuddyCompanionEngine.buildProactiveCheckIn(
+            now = now,
+            batteryPct = batteryPct,
+            langCode = langCode,
+            picker = { bound -> Random.nextInt(bound) }
+        )
+        presentDeskBuddyLine(line)
+    }
+
+    private fun presentDeskBuddyLine(line: DeskBuddyCompanionLine) {
+        Live2dManager.getInstance().triggerTapEmotion(line.emotion)
+        Live2dManager.getInstance().notifyDeskBuddySpeaking(3_800L)
+
+        val bubble = CharacterBubbleUi(
+            id = "desk_buddy_${SystemClock.uptimeMillis()}",
+            sender = "Alita",
+            text = line.text,
+            isTelegram = false
+        )
+        _state.update { it.copy(characterBubble = bubble) }
+        characterBubbleJob?.cancel()
+        characterBubbleJob = viewModelScope.launch {
+            delay(CHARACTER_BUBBLE_TIMEOUT_MS)
+            _state.update { current ->
+                if (current.characterBubble?.id == bubble.id) {
+                    current.copy(characterBubble = null)
+                } else {
+                    current
+                }
+            }
+        }
+
+        container.ttsManager.speak(
+            ChatMessage(role = ChatRole.assistant, content = line.text),
+            TtsManager.Source.MAIN
+        )
+    }
+
+    private fun switchDeskBuddyAndAlita() {
+        val cur = _state.value
+        val targetId = if (isDeskBuddyModelId(cur.activeLive2dModelId)) {
+            Live2dModelStore.ALITA_FACE_MODEL_ID
+        } else {
+            cur.lastDeskBuddyModelId.takeIf { isDeskBuddyModelId(it) }
+                ?: Live2dModelStore.DESK_BUDDY_VECTOR_MODEL_ID
+        }
+        viewModelScope.launch {
+            container.settingsManager.setActiveLive2dModel(targetId)
+        }
+        _state.update { it.copy(activeLive2dModelId = targetId) }
+    }
+
+    private fun setDeskBuddyMicActive(active: Boolean) {
+        val mgr = Live2dManager.getInstance()
+        mgr.deskBuddyMicActive = active
+        if (!active) {
+            mgr.deskBuddyMicLevel = 0f
+            mgr.deskBuddyBeatLevel = 0f
+            mgr.deskBuddyBeatVisualizer = false
+        }
+        _state.update {
+            it.copy(
+                deskBuddyMicActive = active,
+                deskBuddyBeatVisualizer = if (!active) false else it.deskBuddyBeatVisualizer
+            )
+        }
+    }
+
+    private fun triggerMicWakeReaction() {
+        DeskBuddySoundEngine.play(DeskBuddyBeepType.MIC_WAKE, bypassCooldown = true)
+        val line = DeskBuddyCompanionEngine.micWakeReaction(resolveLanguageCode()) { Random.nextInt(it) }
+        presentDeskBuddyLine(line)
+    }
+
+    private fun cycleDeskBuddyActivity(explicit: DeskBuddyIdleActivity?) {
+        val next = explicit ?: when (_state.value.deskBuddyManualActivity) {
+            null, DeskBuddyIdleActivity.NONE -> DeskBuddyIdleActivity.COFFEE_BREAK
+            DeskBuddyIdleActivity.COFFEE_BREAK -> DeskBuddyIdleActivity.MUSIC_HEADPHONES
+            DeskBuddyIdleActivity.MUSIC_HEADPHONES -> DeskBuddyIdleActivity.COUNTING_SHEEP
+            DeskBuddyIdleActivity.COUNTING_SHEEP,
+            DeskBuddyIdleActivity.WATER_GLASS,
+            DeskBuddyIdleActivity.EYE_REST_20 -> null
+        }
+        val normalized = if (next == DeskBuddyIdleActivity.NONE) null else next
+        Live2dManager.getInstance().deskBuddyManualActivity = normalized
+        _state.update { it.copy(deskBuddyManualActivity = normalized) }
+    }
+
+    private fun cycleDeskBuddyOledColor() {
+        val current = DeskBuddyAccent.fromPref(_state.value.deskBuddyOledColor)
+        val next = DeskBuddyAccent.next(current)
+        Live2dManager.getInstance().deskBuddyPreferredAccent = next
+        _state.update { it.copy(deskBuddyOledColor = next.name) }
+        viewModelScope.launch {
+            container.settingsManager.setDeskBuddyOledColor(next.name)
+        }
+    }
+
+    private fun cycleDeskBuddyAccessory() {
+        val current = DeskBuddyAccessory.fromPref(_state.value.deskBuddyAccessory)
+        val next = DeskBuddyAccessory.next(current)
+        Live2dManager.getInstance().deskBuddyAccessory = next
+        _state.update { it.copy(deskBuddyAccessory = next.name) }
+        viewModelScope.launch {
+            container.settingsManager.setDeskBuddyAccessory(next.name)
+        }
+    }
+
+    private fun toggleDeskBuddyGuard() {
+        val mgr = Live2dManager.getInstance()
+        val nextArmed = !_state.value.deskBuddyGuardArmed
+        if (nextArmed) {
+            mgr.deskBuddyGuardArmed = true
+            mgr.deskBuddyGuardArmedAtMs = SystemClock.uptimeMillis()
+            mgr.deskBuddyGuardAlertActive = false
+            _state.update {
+                it.copy(
+                    deskBuddyGuardArmed = true,
+                    deskBuddyGuardAlertActive = false,
+                    deskBuddyGuardAlertCount = 0
+                )
+            }
+            presentDeskBuddyLine(DeskBuddyCompanionEngine.deskGuardArmedLine(resolveLanguageCode()))
+        } else {
+            mgr.deskBuddyGuardArmed = false
+            mgr.deskBuddyGuardAlertActive = false
+            mgr.triggerEmotion(Live2dEmotion.EMOTION_NORMAL)
+            _state.update {
+                it.copy(
+                    deskBuddyGuardArmed = false,
+                    deskBuddyGuardAlertActive = false,
+                    deskBuddyGuardAlertCount = 0
+                )
+            }
+        }
+    }
+
+    private fun toggleDeskBuddyBeatVisualizer() {
+        val next = !_state.value.deskBuddyBeatVisualizer
+        val mgr = Live2dManager.getInstance()
+        mgr.deskBuddyBeatVisualizer = next
+        if (next) {
+            mgr.deskBuddyMicActive = true
+            _state.update {
+                it.copy(
+                    deskBuddyBeatVisualizer = true,
+                    deskBuddyMicActive = true
+                )
+            }
+        } else {
+            mgr.deskBuddyBeatLevel = 0f
+            _state.update { it.copy(deskBuddyBeatVisualizer = false) }
+        }
+    }
+
+    private fun triggerWellnessCheck(explicitIsHydration: Boolean?) {
+        val isHydration = explicitIsHydration ?: nextWellnessHydration.also {
+            nextWellnessHydration = !nextWellnessHydration
+        }
+        val activity = if (isHydration) {
+            DeskBuddyIdleActivity.WATER_GLASS
+        } else {
+            DeskBuddyIdleActivity.EYE_REST_20
+        }
+        Live2dManager.getInstance().showTransientWellnessActivity(activity, 12_000L)
+        DeskBuddySoundEngine.play(DeskBuddyBeepType.WELLNESS, bypassCooldown = true)
+        presentDeskBuddyLine(
+            DeskBuddyCompanionEngine.wellnessReminderLine(
+                isHydration = isHydration,
+                langCode = resolveLanguageCode()
+            )
+        )
+    }
+
+    private fun triggerDeskBuddyBriefing() {
+        val cur = _state.value
+        val langCode = resolveLanguageCode()
+        val now = LocalDateTime.now()
+        val batteryPct = Live2dManager.getInstance().deskBuddyBatteryPct
+        val nextReminder = cur.deskBuddyReminders.firstOrNull { !it.done }
+        val hasKey = (container.settingsManager.getApiKey() ?: "").isNotBlank()
+
+        if (hasKey && !cur.isLoading) {
+            val prompt = DeskBuddyCompanionEngine.buildDailyBriefingPrompt(
+                now = now,
+                batteryPct = batteryPct,
+                weather = cur.deskBuddyWeather,
+                nextReminder = nextReminder,
+                langCode = langCode
+            )
+            sendMessage(prompt)
+            return
+        }
+
+        val line = DeskBuddyCompanionEngine.buildDailyBriefingLine(
+            now = now,
+            batteryPct = batteryPct,
+            weather = cur.deskBuddyWeather,
+            nextReminder = nextReminder,
+            langCode = langCode
+        )
+        presentDeskBuddyLine(line)
+    }
+
+    private fun openRemindersDialog() {
+        _state.update { it.copy(showRemindersDialog = true) }
+        refreshWeatherAndReminders()
+    }
+
+    private fun dismissRemindersDialog() {
+        _state.update { it.copy(showRemindersDialog = false) }
+    }
+
+    private fun addQuickReminder(title: String, timeHm: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        val cleanTime = timeHm.trim().take(5)
+        val item = DeskBuddyReminder(
+            id = "rem_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+            title = cleanTitle,
+            timeHm = cleanTime,
+            fromCalendar = false,
+            done = false
+        )
+        val updatedLocal = localReminders + item
+        persistLocalReminders(updatedLocal)
+    }
+
+    private fun toggleQuickReminder(id: String) {
+        val updatedLocal = localReminders.map { rem ->
+            if (rem.id == id && !rem.fromCalendar) rem.copy(done = !rem.done) else rem
+        }
+        persistLocalReminders(updatedLocal)
+    }
+
+    private fun deleteQuickReminder(id: String) {
+        val updatedLocal = localReminders.filterNot { it.id == id && !it.fromCalendar }
+        persistLocalReminders(updatedLocal)
+    }
+
+    private fun persistLocalReminders(updatedLocal: List<DeskBuddyReminder>) {
+        localReminders = updatedLocal
+        val merged = mergeReminders(localReminders, calendarReminders)
+        _state.update { it.copy(deskBuddyReminders = merged) }
+        syncNextReminderToManager()
+        viewModelScope.launch {
+            container.settingsManager.setDeskBuddyRemindersJson(
+                DeskBuddyCalendarHelper.encodeReminders(updatedLocal)
+            )
+        }
+    }
+
+    private fun refreshWeatherAndReminders() {
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = viewModelScope.launch {
+            val city = _state.value.deskBuddyWeatherCity
+            val weather = DeskBuddyWeatherService.fetchCurrentWeather(city)
+            val calEvents = withContext(Dispatchers.IO) {
+                DeskBuddyCalendarHelper.queryTodayCalendarEvents(getApplication())
+            }
+            calendarReminders = calEvents
+            val merged = mergeReminders(localReminders, calendarReminders)
+            val mgr = Live2dManager.getInstance()
+            if (weather != null) {
+                mgr.deskBuddyWeatherTempC = weather.temperatureC
+                mgr.deskBuddyWeatherCondition = weather.condition
+            }
+            _state.update { cur ->
+                cur.copy(
+                    deskBuddyWeather = weather ?: cur.deskBuddyWeather,
+                    deskBuddyReminders = merged
+                )
+            }
+            syncNextReminderToManager()
+        }
+    }
+
+    private fun mergeReminders(
+        local: List<DeskBuddyReminder>,
+        calendar: List<DeskBuddyReminder>
+    ): List<DeskBuddyReminder> {
+        return (calendar + local).sortedWith(
+            compareBy<DeskBuddyReminder> { it.done }
+                .thenBy { it.timeHm.ifBlank { "99:99" } }
+        )
+    }
+
+    private fun syncNextReminderToManager() {
+        val next = mergeReminders(localReminders, calendarReminders).firstOrNull { !it.done }
+        val summary = if (next == null) {
+            ""
+        } else if (next.timeHm.isNotBlank()) {
+            "${next.timeHm} ${next.title}"
+        } else {
+            next.title
+        }
+        Live2dManager.getInstance().deskBuddyNextReminderSummary = summary
     }
 
 }

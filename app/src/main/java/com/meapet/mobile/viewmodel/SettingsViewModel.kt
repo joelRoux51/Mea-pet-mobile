@@ -17,7 +17,11 @@ import com.meapet.mobile.core.PrivacyConsentManager
 import com.meapet.mobile.core.UndoableAction
 import com.meapet.mobile.core.getStringOrFallback
 import com.meapet.mobile.core.undoWindowMs
+import com.meapet.mobile.live2d.DeskBuddyAccent
+import com.meapet.mobile.live2d.DeskBuddyAccessory
+import com.meapet.mobile.live2d.DeskBuddySoundEngine
 import com.meapet.mobile.live2d.Live2dImportResult
+import com.meapet.mobile.live2d.Live2dManager
 import com.meapet.mobile.live2d.Live2dModelSpec
 import com.meapet.mobile.live2d.Live2dModelStore
 import com.meapet.mobile.settings.SettingsKeys
@@ -101,6 +105,14 @@ data class SettingsUiState(
     val telegramEnabled: Boolean = SettingsKeys.Defaults.TELEGRAM_ENABLED,
     val webhookServerUrl: String = LocalWebhookServer.defaultLocalUrl(),
     val webhookLanUrls: List<String> = emptyList(),
+    // ── Desk Buddy Companion ──
+    val deskBuddyAutoSwitch: Boolean = SettingsKeys.Defaults.DESK_BUDDY_AUTO_SWITCH,
+    val deskBuddyAlitaRelay: Boolean = SettingsKeys.Defaults.DESK_BUDDY_ALITA_RELAY,
+    val deskBuddyBeeps: Boolean = SettingsKeys.Defaults.DESK_BUDDY_BEEPS,
+    val deskBuddyWeatherCity: String = SettingsKeys.Defaults.DESK_BUDDY_WEATHER_CITY,
+    val deskBuddyOledColor: String = SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR,
+    val deskBuddyAccessory: String = SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY,
+    val deskBuddyWellness: Boolean = SettingsKeys.Defaults.DESK_BUDDY_WELLNESS,
     /** 刚执行、仍在撤销窗口内的破坏性操作（null = 无可撤销项）。 */
     val pendingUndo: SettingsUndo? = null
 )
@@ -192,7 +204,14 @@ open class SettingsViewModel(application: Application) : AndroidViewModel(applic
             live2dModels = models,
             telegramEnabled = settingsManager.isTelegramEnabled(),
             webhookServerUrl = primaryUrl,
-            webhookLanUrls = lanUrls
+            webhookLanUrls = lanUrls,
+            deskBuddyAutoSwitch = settingsManager.isDeskBuddyAutoSwitchEnabled(),
+            deskBuddyAlitaRelay = settingsManager.isDeskBuddyAlitaRelayEnabled(),
+            deskBuddyBeeps = settingsManager.isDeskBuddyBeepsEnabled(),
+            deskBuddyWeatherCity = settingsManager.getDeskBuddyWeatherCity() ?: SettingsKeys.Defaults.DESK_BUDDY_WEATHER_CITY,
+            deskBuddyOledColor = settingsManager.getDeskBuddyOledColor() ?: SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR,
+            deskBuddyAccessory = settingsManager.getDeskBuddyAccessory() ?: SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY,
+            deskBuddyWellness = settingsManager.isDeskBuddyWellnessEnabled()
         )
     }
 
@@ -234,6 +253,13 @@ open class SettingsViewModel(application: Application) : AndroidViewModel(applic
         subscribe(settingsManager.appLanguageFlow) { s, lang -> s.copy(appLanguage = lang) }
         subscribe(settingsManager.activeLive2dModelFlow) { s, id -> s.copy(activeLive2dModelId = id) }
         subscribe(settingsManager.telegramEnabledFlow) { s, en -> s.copy(telegramEnabled = en) }
+        subscribe(settingsManager.deskBuddyAutoSwitchFlow) { s, en -> s.copy(deskBuddyAutoSwitch = en) }
+        subscribe(settingsManager.deskBuddyAlitaRelayFlow) { s, en -> s.copy(deskBuddyAlitaRelay = en) }
+        subscribe(settingsManager.deskBuddyBeepsFlow) { s, en -> s.copy(deskBuddyBeeps = en) }
+        subscribe(settingsManager.deskBuddyWeatherCityFlow) { s, city -> s.copy(deskBuddyWeatherCity = city) }
+        subscribe(settingsManager.deskBuddyOledColorFlow) { s, color -> s.copy(deskBuddyOledColor = color) }
+        subscribe(settingsManager.deskBuddyAccessoryFlow) { s, acc -> s.copy(deskBuddyAccessory = acc) }
+        subscribe(settingsManager.deskBuddyWellnessFlow) { s, en -> s.copy(deskBuddyWellness = en) }
 
         // 隐私授权状态（响应式订阅：同意/撤销后 UI 即时反映）
         subscribe(privacyAgreedFlow()) { s, agreed ->
@@ -734,6 +760,62 @@ open class SettingsViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             settingsManager.setActiveLive2dModel(id)
             _state.update { it.copy(activeLive2dModelId = id) }
+        }
+    }
+
+    fun updateDeskBuddyAutoSwitch(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyAutoSwitch(enabled)
+            _state.update { it.copy(deskBuddyAutoSwitch = enabled) }
+        }
+    }
+
+    fun updateDeskBuddyAlitaRelay(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyAlitaRelay(enabled)
+            _state.update { it.copy(deskBuddyAlitaRelay = enabled) }
+        }
+    }
+
+    fun updateDeskBuddyBeeps(enabled: Boolean) {
+        DeskBuddySoundEngine.enabled = enabled
+        Live2dManager.getInstance().deskBuddyBeepsEnabled = enabled
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyBeeps(enabled)
+            _state.update { it.copy(deskBuddyBeeps = enabled) }
+        }
+    }
+
+    fun updateDeskBuddyWeatherCity(city: String) {
+        val cleaned = city.trim()
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyWeatherCity(cleaned)
+            _state.update { it.copy(deskBuddyWeatherCity = cleaned) }
+        }
+    }
+
+    fun updateDeskBuddyOledColor(colorId: String) {
+        val normalized = DeskBuddyAccent.fromPref(colorId).name
+        Live2dManager.getInstance().deskBuddyPreferredAccent = DeskBuddyAccent.fromPref(normalized)
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyOledColor(normalized)
+            _state.update { it.copy(deskBuddyOledColor = normalized) }
+        }
+    }
+
+    fun updateDeskBuddyAccessory(accessoryId: String) {
+        val normalized = DeskBuddyAccessory.fromPref(accessoryId).name
+        Live2dManager.getInstance().deskBuddyAccessory = DeskBuddyAccessory.fromPref(normalized)
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyAccessory(normalized)
+            _state.update { it.copy(deskBuddyAccessory = normalized) }
+        }
+    }
+
+    fun updateDeskBuddyWellness(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsManager.setDeskBuddyWellness(enabled)
+            _state.update { it.copy(deskBuddyWellness = enabled) }
         }
     }
 

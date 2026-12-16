@@ -67,6 +67,16 @@ object SettingsKeys {
     const val DISPLAY_MODE_NORMAL = "normal"
     const val DISPLAY_MODE_IMMERSIVE = "immersive"
 
+    // ── Desk Buddy Companion ──────────────────────────
+    const val DESK_BUDDY_AUTO_SWITCH = "desk_buddy_auto_switch"
+    const val DESK_BUDDY_ALITA_RELAY = "desk_buddy_alita_relay"
+    const val DESK_BUDDY_BEEPS = "desk_buddy_beeps"
+    const val DESK_BUDDY_WEATHER_CITY = "desk_buddy_weather_city"
+    const val DESK_BUDDY_REMINDERS_JSON = "desk_buddy_reminders_json"
+    const val DESK_BUDDY_OLED_COLOR = "desk_buddy_oled_color"
+    const val DESK_BUDDY_ACCESSORY = "desk_buddy_accessory"
+    const val DESK_BUDDY_WELLNESS = "desk_buddy_wellness"
+
     /** 合理的默认值。 */
     object Defaults {
         const val API_URL = "https://api.deepseek.com/v1"
@@ -110,5 +120,15 @@ object SettingsKeys {
 
         // Mode d'affichage
         const val DISPLAY_MODE = DISPLAY_MODE_NORMAL
+
+        // Desk Buddy Companion
+        const val DESK_BUDDY_AUTO_SWITCH = true
+        const val DESK_BUDDY_ALITA_RELAY = true
+        const val DESK_BUDDY_BEEPS = true
+        const val DESK_BUDDY_WEATHER_CITY = ""
+        const val DESK_BUDDY_REMINDERS_JSON = "[]"
+        const val DESK_BUDDY_OLED_COLOR = "AUTO"
+        const val DESK_BUDDY_ACCESSORY = "NONE"
+        const val DESK_BUDDY_WELLNESS = true
     }
 }

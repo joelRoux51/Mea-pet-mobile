@@ -94,6 +94,13 @@ class SettingsViewModelTest {
         whenever(settingsManager.isAutoUpdateCheckEnabled()).thenReturn(true)
         whenever(settingsManager.getWallpaperPath()).thenReturn("")
         whenever(settingsManager.getWallpaperBlur()).thenReturn(0.0)
+        whenever(settingsManager.isDeskBuddyAutoSwitchEnabled()).thenReturn(true)
+        whenever(settingsManager.isDeskBuddyAlitaRelayEnabled()).thenReturn(true)
+        whenever(settingsManager.isDeskBuddyBeepsEnabled()).thenReturn(true)
+        whenever(settingsManager.getDeskBuddyWeatherCity()).thenReturn("")
+        whenever(settingsManager.getDeskBuddyOledColor()).thenReturn(SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR)
+        whenever(settingsManager.getDeskBuddyAccessory()).thenReturn(SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY)
+        whenever(settingsManager.isDeskBuddyWellnessEnabled()).thenReturn(true)
 
         // TTS 模型管理器（state 流）
         whenever(ttsModelManager.state).thenReturn(MutableStateFlow(TtsModelState.NotDownloaded))
@@ -119,6 +126,13 @@ class SettingsViewModelTest {
         whenever(settingsManager.enableAutoUpdateCheckFlow).thenReturn(MutableStateFlow(true))
         whenever(settingsManager.wallpaperPathFlow).thenReturn(MutableStateFlow(""))
         whenever(settingsManager.wallpaperBlurFlow).thenReturn(MutableStateFlow(0.0))
+        whenever(settingsManager.deskBuddyAutoSwitchFlow).thenReturn(MutableStateFlow(true))
+        whenever(settingsManager.deskBuddyAlitaRelayFlow).thenReturn(MutableStateFlow(true))
+        whenever(settingsManager.deskBuddyBeepsFlow).thenReturn(MutableStateFlow(true))
+        whenever(settingsManager.deskBuddyWeatherCityFlow).thenReturn(MutableStateFlow(""))
+        whenever(settingsManager.deskBuddyOledColorFlow).thenReturn(MutableStateFlow(SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR))
+        whenever(settingsManager.deskBuddyAccessoryFlow).thenReturn(MutableStateFlow(SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY))
+        whenever(settingsManager.deskBuddyWellnessFlow).thenReturn(MutableStateFlow(true))
     }
 
     @After
@@ -343,5 +357,21 @@ class SettingsViewModelTest {
 
         verifyBlocking(settingsManager) { setDisplayMode(SettingsKeys.DISPLAY_MODE_NORMAL) }
         assertEquals(SettingsKeys.DISPLAY_MODE_NORMAL, vm.state.value.displayMode)
+    }
+
+    @Test
+    fun `deskBuddy color accessory and wellness settings persist and update state`() = runTest(dispatcher.scheduler) {
+        val vm = FakeSettingsViewModel(application)
+        vm.updateDeskBuddyOledColor("CYBER_PINK")
+        vm.updateDeskBuddyAccessory("SUNGLASSES")
+        vm.updateDeskBuddyWellness(false)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        verifyBlocking(settingsManager) { setDeskBuddyOledColor("CYBER_PINK") }
+        verifyBlocking(settingsManager) { setDeskBuddyAccessory("SUNGLASSES") }
+        verifyBlocking(settingsManager) { setDeskBuddyWellness(false) }
+        assertEquals("CYBER_PINK", vm.state.value.deskBuddyOledColor)
+        assertEquals("SUNGLASSES", vm.state.value.deskBuddyAccessory)
+        assertEquals(false, vm.state.value.deskBuddyWellness)
     }
 }

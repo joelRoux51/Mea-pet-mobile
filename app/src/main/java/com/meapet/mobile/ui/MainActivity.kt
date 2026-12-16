@@ -6,10 +6,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.opengl.GLSurfaceView
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.MotionEvent
@@ -17,6 +23,7 @@ import android.view.WindowManager
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,10 +32,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import com.meapet.mobile.BuildConfig
 import com.meapet.mobile.R
@@ -37,6 +47,10 @@ import com.meapet.mobile.core.PrivacyConsentManager
 import com.meapet.mobile.core.isDarkTheme
 import com.meapet.mobile.app.AppContainer
 import com.meapet.mobile.app.MeaPetApplication
+import com.meapet.mobile.live2d.DeskBuddyAccent
+import com.meapet.mobile.live2d.DeskBuddyAccessory
+import com.meapet.mobile.live2d.DeskBuddyCompanionEngine
+import com.meapet.mobile.live2d.DeskBuddySoundEngine
 import com.meapet.mobile.live2d.Live2dDelegate
 import com.meapet.mobile.live2d.Live2dManager
 import com.meapet.mobile.live2d.Live2dRenderState
@@ -47,9 +61,13 @@ import com.meapet.mobile.ui.component.AutoUpdateOptInDialog
 import com.meapet.mobile.ui.component.PRIVACY_POLICY_VERSION
 import com.meapet.mobile.ui.screen.ChatScreenContent
 import com.meapet.mobile.ui.theme.MeaPetTheme
+import java.util.Locale
+import kotlin.math.sqrt
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -197,6 +215,152 @@ class MainActivity : ComponentActivity() {
                     if (Live2dManager.getInstance().setActiveModel(spec)) {
                         glSurfaceView.queueEvent {
                             Live2dManager.getInstance().resetModel()
+                        }
+                    }
+                }
+
+                // Desk Buddy preferences, language & hardware telemetry (Battery + IMU Accelerometer)
+                val deskBuddyAutoSwitch by container.settingsManager.deskBuddyAutoSwitchFlow
+                    .collectAsState(initial = container.settingsManager.isDeskBuddyAutoSwitchEnabled())
+                val deskBuddyAlitaRelay by container.settingsManager.deskBuddyAlitaRelayFlow
+                    .collectAsState(initial = container.settingsManager.isDeskBuddyAlitaRelayEnabled())
+                val deskBuddyBeeps by container.settingsManager.deskBuddyBeepsFlow
+                    .collectAsState(initial = container.settingsManager.isDeskBuddyBeepsEnabled())
+                val deskBuddyOledColor by container.settingsManager.deskBuddyOledColorFlow
+                    .collectAsState(initial = container.settingsManager.getDeskBuddyOledColor())
+                val deskBuddyAccessory by container.settingsManager.deskBuddyAccessoryFlow
+                    .collectAsState(initial = container.settingsManager.getDeskBuddyAccessory())
+                val appLanguage by container.settingsManager.appLanguageFlow
+                    .collectAsState(initial = container.settingsManager.getAppLanguage())
+
+                LaunchedEffect(
+                    deskBuddyAutoSwitch,
+                    deskBuddyAlitaRelay,
+                    deskBuddyBeeps,
+                    deskBuddyOledColor,
+                    deskBuddyAccessory,
+                    appLanguage
+                ) {
+                    val mgr = Live2dManager.getInstance()
+                    mgr.deskBuddyAutoSwitch = deskBuddyAutoSwitch
+                    mgr.deskBuddyAlitaRelay = deskBuddyAlitaRelay
+                    mgr.deskBuddyBeepsEnabled = deskBuddyBeeps
+                    mgr.deskBuddyPreferredAccent = DeskBuddyAccent.fromPref(deskBuddyOledColor)
+                    mgr.deskBuddyAccessory = DeskBuddyAccessory.fromPref(deskBuddyAccessory)
+                    DeskBuddySoundEngine.enabled = deskBuddyBeeps
+                    mgr.deskBuddyLangCode = if (appLanguage == LocaleHelper.LANG_SYSTEM) {
+                        Locale.getDefault().language.ifBlank { "fr" }
+                    } else {
+                        appLanguage
+                    }
+                }
+
+                LaunchedEffect(isDeskBuddyEyes) {
+                    if (!isDeskBuddyEyes) return@LaunchedEffect
+                    val batteryMgr = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                    while (true) {
+                        val cap = try {
+                            batteryMgr?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                        } catch (_: Exception) {
+                            -1
+                        }
+                        Live2dManager.getInstance().deskBuddyBatteryPct = if (cap in 0..100) cap else -1
+                        delay(60_000L)
+                    }
+                }
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(isDeskBuddyEyes, lifecycleOwner) {
+                    if (!isDeskBuddyEyes) {
+                        Live2dManager.getInstance().setImuTilt(0f, 0f)
+                        onDispose { }
+                    } else {
+                        val sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                        val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                        var gravityInitialized = false
+                        var gravityX = 0f
+                        var gravityY = 0f
+                        var gravityZ = 0f
+                        var lastShakeMs = 0L
+
+                        val listener = object : SensorEventListener {
+                            override fun onSensorChanged(event: SensorEvent) {
+                                val x = event.values.getOrNull(0) ?: return
+                                val y = event.values.getOrNull(1) ?: return
+                                val z = event.values.getOrNull(2) ?: return
+                                if (!gravityInitialized) {
+                                    gravityX = x
+                                    gravityY = y
+                                    gravityZ = z
+                                    gravityInitialized = true
+                                } else {
+                                    val alpha = 0.82f
+                                    gravityX = alpha * gravityX + (1f - alpha) * x
+                                    gravityY = alpha * gravityY + (1f - alpha) * y
+                                    gravityZ = alpha * gravityZ + (1f - alpha) * z
+                                }
+
+                                val tiltX = (gravityX / 9.8f).coerceIn(-1f, 1f)
+                                val tiltY = ((gravityY - 5.0f) / 9.8f).coerceIn(-1f, 1f)
+                                Live2dManager.getInstance().setImuTilt(-tiltX, tiltY)
+
+                                val dx = x - gravityX
+                                val dy = y - gravityY
+                                val dz = z - gravityZ
+                                val linearMag = sqrt(dx * dx + dy * dy + dz * dz)
+                                val nowMs = SystemClock.uptimeMillis()
+                                val mgr = Live2dManager.getInstance()
+                                if (mgr.deskBuddyGuardArmed) {
+                                    if (linearMag > 3.8f) {
+                                        mgr.triggerGuardAlert(isAudioTrigger = false)
+                                    }
+                                } else if (linearMag > 13.5f && nowMs - lastShakeMs > 6_000L) {
+                                    lastShakeMs = nowMs
+                                    val line = DeskBuddyCompanionEngine.shakeReaction(mgr.deskBuddyLangCode) {
+                                        Random.nextInt(it)
+                                    }
+                                    mgr.triggerTapEmotion(line.emotion)
+                                    Live2dManager.emitTapMessage(line.text)
+                                }
+                            }
+
+                            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                        }
+
+                        fun registerAccel() {
+                            if (sensorManager != null && accel != null) {
+                                try {
+                                    sensorManager.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
+                                } catch (_: Exception) {}
+                            }
+                        }
+
+                        fun unregisterAccel() {
+                            try {
+                                sensorManager?.unregisterListener(listener)
+                            } catch (_: Exception) {}
+                        }
+
+                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            registerAccel()
+                        }
+
+                        val observer = LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_RESUME -> registerAccel()
+                                Lifecycle.Event.ON_PAUSE -> {
+                                    unregisterAccel()
+                                    Live2dManager.getInstance().setImuTilt(0f, 0f)
+                                }
+                                else -> Unit
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                            unregisterAccel()
+                            Live2dManager.getInstance().setImuTilt(0f, 0f)
                         }
                     }
                 }

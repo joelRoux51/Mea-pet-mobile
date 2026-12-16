@@ -228,6 +228,7 @@ class AppContainer(
         // 触摸语音触发时若 TTS 在播，先停 TTS
         com.meapet.mobile.live2d.Live2dDelegate.ttsPlayingChecker = { ttsManager.isPlaying.value }
         com.meapet.mobile.live2d.Live2dDelegate.ttsStopper = { ttsManager.stop() }
+        com.meapet.mobile.live2d.Live2dManager.getInstance().deskBuddyIsSpeakingChecker = { ttsManager.isPlaying.value }
         // TTS 开始播放时停掉未完的触摸语音
         TtsManager.onPlaybackStart = {
             com.meapet.mobile.live2d.Live2dDelegate.getInstance().stopTouchVoices()

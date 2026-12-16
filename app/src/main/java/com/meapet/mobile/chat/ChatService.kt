@@ -142,6 +142,7 @@ class ChatService(
                 if (resolvedEmotion != null) {
                     runCatching { Live2dManager.getInstance().triggerEmotion(resolvedEmotion) }
                 }
+                runCatching { Live2dManager.getInstance().notifyDeskBuddySpeaking(3_500L) }
                 val memoryOps = parsed.ops
                 val assistantMessage = ChatMessage(
                     role = ChatRole.assistant,

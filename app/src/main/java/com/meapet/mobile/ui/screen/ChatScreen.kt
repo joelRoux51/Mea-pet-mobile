@@ -1,6 +1,15 @@
 package com.meapet.mobile.ui.screen
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -14,6 +23,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,13 +44,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -68,10 +86,12 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -81,8 +101,21 @@ import com.meapet.mobile.chat.CharacterBubbleUi
 import com.meapet.mobile.chat.ChatRole
 import com.meapet.mobile.chat.ChatUiState
 import com.meapet.mobile.chat.MemoryDialogUi
+import com.meapet.mobile.live2d.DeskBuddyAccent
+import com.meapet.mobile.live2d.DeskBuddyAccessory
+import com.meapet.mobile.live2d.DeskBuddyBeepType
+import com.meapet.mobile.live2d.DeskBuddyCalendarHelper
+import com.meapet.mobile.live2d.DeskBuddyCompanionEngine
+import com.meapet.mobile.live2d.DeskBuddyIdleActivity
+import com.meapet.mobile.live2d.DeskBuddyMicMonitor
+import com.meapet.mobile.live2d.DeskBuddyReminder
+import com.meapet.mobile.live2d.DeskBuddySoundEngine
+import com.meapet.mobile.live2d.DeskBuddyStyle
+import com.meapet.mobile.live2d.DeskBuddyWeatherService
 import com.meapet.mobile.live2d.Live2dDelegate
+import com.meapet.mobile.live2d.Live2dEmotion
 import com.meapet.mobile.live2d.Live2dManager
+import com.meapet.mobile.live2d.Live2dModelStore
 import com.meapet.mobile.memory.MemoryType
 import com.meapet.mobile.settings.SettingsKeys
 import com.meapet.mobile.ui.component.AppSnackbarHost
@@ -94,6 +127,7 @@ import com.meapet.mobile.ui.component.UndoSnackbarEffect
 import com.meapet.mobile.ui.screen.settings.SettingsScreen
 import com.meapet.mobile.viewmodel.ChatEvent
 import com.meapet.mobile.viewmodel.ChatViewModel
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 /** 内部页面导航。 */
@@ -303,6 +337,189 @@ private fun ChatPage(
         state.characterBubble
     }
 
+    // Periodic Desk Buddy proactive Alita check-in while screen stays open
+    LaunchedEffect(isDeskBuddyEyes) {
+        if (!isDeskBuddyEyes) return@LaunchedEffect
+        delay(35_000L)
+        while (true) {
+            chatViewModel.onEvent(ChatEvent.TriggerAlitaCheckIn(manual = false))
+            delay(240_000L)
+        }
+    }
+
+    // Pomodoro 25-min Focus countdown ticker
+    LaunchedEffect(state.deskBuddyFocusRunning) {
+        while (state.deskBuddyFocusRunning) {
+            delay(1_000L)
+            chatViewModel.onEvent(ChatEvent.TickDeskBuddyFocus)
+        }
+    }
+
+    // Weather & day reminders sync (on Desk Buddy entry/city change and every 30 min)
+    LaunchedEffect(isDeskBuddyEyes, state.deskBuddyWeatherCity) {
+        if (!isDeskBuddyEyes) return@LaunchedEffect
+        while (true) {
+            chatViewModel.onEvent(ChatEvent.RefreshWeatherAndReminders)
+            delay(30 * 60_000L)
+        }
+    }
+
+    // Periodic wellness reminders: 20-20-20 eye rest every 20 min, alternating with hydration
+    LaunchedEffect(isDeskBuddyEyes, state.deskBuddyWellnessEnabled) {
+        if (!isDeskBuddyEyes || !state.deskBuddyWellnessEnabled) return@LaunchedEffect
+        var step = 0
+        while (true) {
+            delay(20 * 60_000L)
+            val isHydration = (step % 2) == 1
+            step++
+            chatViewModel.onEvent(ChatEvent.TriggerWellnessCheck(isHydration = isHydration))
+        }
+    }
+
+    // Runtime permission launchers for Mic (RECORD_AUDIO) and Android Calendar (READ_CALENDAR)
+    var pendingBeatEnableAfterPerm by remember { mutableStateOf(false) }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val enableBeat = pendingBeatEnableAfterPerm
+        pendingBeatEnableAfterPerm = false
+        chatViewModel.onEvent(ChatEvent.SetDeskBuddyMicActive(granted))
+        if (granted && enableBeat && !state.deskBuddyBeatVisualizer) {
+            chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyBeatVisualizer)
+        }
+    }
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            chatViewModel.onEvent(ChatEvent.RefreshWeatherAndReminders)
+        }
+    }
+
+    // Ambient Mic RMS monitor + sound-wake listener (active only when Desk Buddy + Mic toggled on)
+    DisposableEffect(isDeskBuddyEyes, state.deskBuddyMicActive) {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!isDeskBuddyEyes || !state.deskBuddyMicActive || !hasPerm) {
+            Live2dManager.getInstance().let { mgr ->
+                mgr.deskBuddyMicLevel = 0f
+                mgr.deskBuddyBeatLevel = 0f
+            }
+            onDispose { }
+        } else {
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            val monitor = DeskBuddyMicMonitor()
+            var speechRecognizer: SpeechRecognizer? = null
+            var listeningVoice = false
+            var disposed = false
+
+            fun startAmbientLoop() {
+                if (disposed) return
+                monitor.start(
+                    onLevel = { lvl ->
+                        Live2dManager.getInstance().deskBuddyMicLevel = lvl
+                    },
+                    onBeat = { beat ->
+                        Live2dManager.getInstance().deskBuddyBeatLevel = beat
+                    },
+                    onLoudNoise = {
+                        mainHandler.post {
+                            if (disposed) return@post
+                            val mgr = Live2dManager.getInstance()
+                            if (mgr.deskBuddyGuardArmed) {
+                                mgr.triggerGuardAlert(isAudioTrigger = true)
+                            }
+                        }
+                    },
+                    onSoundWake = {
+                        mainHandler.post {
+                            if (disposed || listeningVoice) return@post
+                            val mgr = Live2dManager.getInstance()
+                            mgr.triggerTapEmotion(Live2dEmotion.EMOTION_CURIOSITE)
+                            DeskBuddySoundEngine.play(DeskBuddyBeepType.MIC_WAKE, bypassCooldown = true)
+
+                            if (state.hasApiKey && SpeechRecognizer.isRecognitionAvailable(context)) {
+                                listeningVoice = true
+                                monitor.stop()
+                                try {
+                                    val sr = SpeechRecognizer.createSpeechRecognizer(context)
+                                    speechRecognizer = sr
+                                    sr.setRecognitionListener(object : RecognitionListener {
+                                        override fun onReadyForSpeech(params: Bundle?) = Unit
+                                        override fun onBeginningOfSpeech() = Unit
+                                        override fun onRmsChanged(rmsdB: Float) {
+                                            val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                                            Live2dManager.getInstance().deskBuddyMicLevel = norm
+                                        }
+                                        override fun onBufferReceived(buffer: ByteArray?) = Unit
+                                        override fun onEndOfSpeech() = Unit
+                                        override fun onError(error: Int) {
+                                            listeningVoice = false
+                                            try { sr.destroy() } catch (_: Exception) {}
+                                            if (speechRecognizer === sr) speechRecognizer = null
+                                            chatViewModel.onEvent(ChatEvent.TriggerMicWakeReaction)
+                                            startAmbientLoop()
+                                        }
+                                        override fun onResults(results: Bundle?) {
+                                            listeningVoice = false
+                                            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                                ?.firstOrNull()
+                                                ?.trim()
+                                                .orEmpty()
+                                            try { sr.destroy() } catch (_: Exception) {}
+                                            if (speechRecognizer === sr) speechRecognizer = null
+                                            if (text.isNotEmpty()) {
+                                                chatViewModel.onEvent(ChatEvent.SendMessage(text))
+                                            } else {
+                                                chatViewModel.onEvent(ChatEvent.TriggerMicWakeReaction)
+                                            }
+                                            startAmbientLoop()
+                                        }
+                                        override fun onPartialResults(partialResults: Bundle?) = Unit
+                                        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                                    })
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(
+                                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                        )
+                                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                                    }
+                                    sr.startListening(intent)
+                                } catch (_: Exception) {
+                                    listeningVoice = false
+                                    chatViewModel.onEvent(ChatEvent.TriggerMicWakeReaction)
+                                    startAmbientLoop()
+                                }
+                            } else {
+                                chatViewModel.onEvent(ChatEvent.TriggerMicWakeReaction)
+                            }
+                        }
+                    }
+                )
+            }
+
+            startAmbientLoop()
+            onDispose {
+                disposed = true
+                monitor.stop()
+                Live2dManager.getInstance().let { mgr ->
+                    mgr.deskBuddyMicLevel = 0f
+                    mgr.deskBuddyBeatLevel = 0f
+                }
+                mainHandler.post {
+                    try {
+                        speechRecognizer?.destroy()
+                    } catch (_: Exception) {}
+                    speechRecognizer = null
+                }
+            }
+        }
+    }
+
     // 新消息或错误卡片出现时自动滚动到底部。
     // 错误卡片是列表末尾的额外 item，所以它出现时也要滚一次，否则用户看不到重试按钮。
     LaunchedEffect(state.messages.size, state.error, isImmersive, isDeskBuddyEyes) {
@@ -404,6 +621,56 @@ private fun ChatPage(
                         }
                     }
 
+                    DeskBuddyQuickHudBar(
+                        state = state,
+                        onToggleClock = { chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyClock) },
+                        onCycleStyle = { chatViewModel.onEvent(ChatEvent.CycleDeskBuddyStyle) },
+                        onCycleColor = { chatViewModel.onEvent(ChatEvent.CycleDeskBuddyOledColor) },
+                        onCycleAccessory = { chatViewModel.onEvent(ChatEvent.CycleDeskBuddyAccessory) },
+                        onToggleAutoSwitch = { chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyAutoSwitch) },
+                        onToggleGuard = { chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyGuard) },
+                        onToggleBeat = {
+                            if (state.deskBuddyBeatVisualizer) {
+                                chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyBeatVisualizer)
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyBeatVisualizer)
+                                } else {
+                                    pendingBeatEnableAfterPerm = true
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        onTriggerWellness = { chatViewModel.onEvent(ChatEvent.TriggerWellnessCheck()) },
+                        onToggleMic = {
+                            if (state.deskBuddyMicActive) {
+                                chatViewModel.onEvent(ChatEvent.SetDeskBuddyMicActive(false))
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    chatViewModel.onEvent(ChatEvent.SetDeskBuddyMicActive(true))
+                                } else {
+                                    pendingBeatEnableAfterPerm = false
+                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        onTriggerBriefing = { chatViewModel.onEvent(ChatEvent.TriggerDeskBuddyBriefing) },
+                        onOpenReminders = { chatViewModel.onEvent(ChatEvent.OpenRemindersDialog) },
+                        onCycleActivity = { chatViewModel.onEvent(ChatEvent.CycleDeskBuddyActivity()) },
+                        onSwitchToAlita = { chatViewModel.onEvent(ChatEvent.SwitchDeskBuddyAndAlita) },
+                        onToggleFocus = { chatViewModel.onEvent(ChatEvent.ToggleDeskBuddyFocus) },
+                        onResetFocus = { chatViewModel.onEvent(ChatEvent.ResetDeskBuddyFocus) },
+                        onTriggerCheckIn = { chatViewModel.onEvent(ChatEvent.TriggerAlitaCheckIn(manual = true)) }
+                    )
+
                     MessageList(
                         state = state,
                         listState = listState,
@@ -477,6 +744,21 @@ private fun ChatPage(
             }
         }
 
+        val showReturnDeskBuddyChip = !isDeskBuddyEyes && (
+            state.activeLive2dModelId == Live2dModelStore.ALITA_FACE_MODEL_ID ||
+                state.activeLive2dModelId == Live2dModelStore.ALITA_SPRITE_MODEL_ID
+            )
+        if (showReturnDeskBuddyChip) {
+            DeskBuddyHudChip(
+                label = stringResource(R.string.desk_buddy_hud_return),
+                active = true,
+                onClick = { chatViewModel.onEvent(ChatEvent.SwitchDeskBuddyAndAlita) },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 12.dp, start = 12.dp)
+            )
+        }
+
         OverlayMenu(
             onToggleOverlay = onToggleOverlay,
             isImmersive = isImmersive,
@@ -512,6 +794,36 @@ private fun ChatPage(
                     // 不关掉它提示条会被压在后面看不见也点不到
                     chatViewModel.onEvent(ChatEvent.DismissMemories)
                     chatViewModel.onEvent(ChatEvent.ClearMemory)
+                }
+            )
+        }
+
+        // ── Layer 6: Desk Buddy Weather & Day Reminders Dialog ──
+        if (state.showRemindersDialog) {
+            DeskBuddyRemindersDialog(
+                state = state,
+                hasCalendarPermission = DeskBuddyCalendarHelper.hasCalendarPermission(context),
+                onRequestCalendarPermission = {
+                    calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                },
+                onAddReminder = { title, hm ->
+                    chatViewModel.onEvent(ChatEvent.AddQuickReminder(title, hm))
+                },
+                onToggleReminder = { id ->
+                    chatViewModel.onEvent(ChatEvent.ToggleQuickReminder(id))
+                },
+                onDeleteReminder = { id ->
+                    chatViewModel.onEvent(ChatEvent.DeleteQuickReminder(id))
+                },
+                onTriggerBriefing = {
+                    chatViewModel.onEvent(ChatEvent.DismissRemindersDialog)
+                    chatViewModel.onEvent(ChatEvent.TriggerDeskBuddyBriefing)
+                },
+                onRefresh = {
+                    chatViewModel.onEvent(ChatEvent.RefreshWeatherAndReminders)
+                },
+                onDismiss = {
+                    chatViewModel.onEvent(ChatEvent.DismissRemindersDialog)
                 }
             )
         }
@@ -908,6 +1220,436 @@ private fun memoryTypeLabel(type: MemoryType): String = stringResource(
         MemoryType.FACTUAL -> R.string.memory_type_factual
     }
 )
+
+@Composable
+private fun DeskBuddyQuickHudBar(
+    state: ChatUiState,
+    onToggleClock: () -> Unit,
+    onCycleStyle: () -> Unit,
+    onCycleColor: () -> Unit,
+    onCycleAccessory: () -> Unit,
+    onToggleAutoSwitch: () -> Unit,
+    onToggleGuard: () -> Unit,
+    onToggleBeat: () -> Unit,
+    onTriggerWellness: () -> Unit,
+    onToggleMic: () -> Unit,
+    onTriggerBriefing: () -> Unit,
+    onOpenReminders: () -> Unit,
+    onCycleActivity: () -> Unit,
+    onSwitchToAlita: () -> Unit,
+    onToggleFocus: () -> Unit,
+    onResetFocus: () -> Unit,
+    onTriggerCheckIn: () -> Unit
+) {
+    val langCode = Locale.getDefault().language.ifBlank { "fr" }
+    val baseStyle = when (state.activeLive2dModelId) {
+        Live2dModelStore.DESK_BUDDY_PIXEL_MODEL_ID -> DeskBuddyStyle.PIXEL_OLED
+        Live2dModelStore.DESK_BUDDY_ALITA_EYES_MODEL_ID -> DeskBuddyStyle.ALITA_CYBER_EYES
+        else -> DeskBuddyStyle.VECTOR_SMOOTH
+    }
+    val preferredAccent = DeskBuddyAccent.fromPref(state.deskBuddyOledColor)
+    val effectivePhase = DeskBuddyCompanionEngine.resolveVisualPhase(
+        baseStyle = baseStyle,
+        nowMs = 0L,
+        autoSwitchEnabled = false,
+        manualStyleOffset = state.deskBuddyStyleOffset,
+        clockPinned = state.deskBuddyClockPinned,
+        preferredAccent = preferredAccent
+    )
+    val styleLabel = DeskBuddyCompanionEngine.styleDisplayTag(effectivePhase.style, langCode)
+    val focusTimeText = DeskBuddyCompanionEngine.formatFocusRemaining(state.deskBuddyFocusRemainingSec)
+    val canResetFocus = !state.deskBuddyFocusRunning &&
+        state.deskBuddyFocusRemainingSec < DeskBuddyCompanionEngine.FOCUS_DURATION_SECONDS
+    val pendingReminders = state.deskBuddyReminders.count { !it.done }
+    val activityLabel = when (state.deskBuddyManualActivity) {
+        DeskBuddyIdleActivity.COFFEE_BREAK -> stringResource(R.string.desk_buddy_activity_coffee)
+        DeskBuddyIdleActivity.MUSIC_HEADPHONES -> stringResource(R.string.desk_buddy_activity_music)
+        DeskBuddyIdleActivity.COUNTING_SHEEP -> stringResource(R.string.desk_buddy_activity_sheep)
+        DeskBuddyIdleActivity.WATER_GLASS,
+        DeskBuddyIdleActivity.EYE_REST_20,
+        null, DeskBuddyIdleActivity.NONE -> stringResource(R.string.desk_buddy_activity_auto)
+    }
+    val colorLabel = when (preferredAccent) {
+        DeskBuddyAccent.AUTO -> stringResource(R.string.desk_buddy_color_auto)
+        DeskBuddyAccent.ELECTRIC_CYAN -> stringResource(R.string.desk_buddy_color_cyan)
+        DeskBuddyAccent.ESP_PERIWINKLE -> stringResource(R.string.desk_buddy_color_periwinkle)
+        DeskBuddyAccent.NEON_MINT -> stringResource(R.string.desk_buddy_color_mint)
+        DeskBuddyAccent.WARM_AMBER -> stringResource(R.string.desk_buddy_color_amber)
+        DeskBuddyAccent.MATRIX_GREEN -> stringResource(R.string.desk_buddy_color_matrix)
+        DeskBuddyAccent.CYBER_PINK -> stringResource(R.string.desk_buddy_color_pink)
+    }
+    val activeAccessory = DeskBuddyAccessory.fromPref(state.deskBuddyAccessory)
+    val accessoryLabel = when (activeAccessory) {
+        DeskBuddyAccessory.NONE -> stringResource(R.string.desk_buddy_acc_none)
+        DeskBuddyAccessory.SUNGLASSES -> stringResource(R.string.desk_buddy_acc_sunglasses)
+        DeskBuddyAccessory.SANTA_HAT -> stringResource(R.string.desk_buddy_acc_santa)
+        DeskBuddyAccessory.HEADBAND -> stringResource(R.string.desk_buddy_acc_headband)
+        DeskBuddyAccessory.CYBER_VISOR -> stringResource(R.string.desk_buddy_acc_visor)
+    }
+    val guardLabel = if (state.deskBuddyGuardAlertCount > 0) {
+        "${stringResource(R.string.desk_buddy_hud_guard)} (!${state.deskBuddyGuardAlertCount})"
+    } else {
+        stringResource(R.string.desk_buddy_hud_guard)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_clock),
+            active = state.deskBuddyClockPinned,
+            onClick = onToggleClock
+        )
+        DeskBuddyHudChip(
+            label = guardLabel,
+            active = state.deskBuddyGuardArmed,
+            alertHighlight = state.deskBuddyGuardAlertActive,
+            onClick = onToggleGuard
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_beat),
+            active = state.deskBuddyBeatVisualizer,
+            onClick = onToggleBeat
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_mic),
+            active = state.deskBuddyMicActive,
+            onClick = onToggleMic
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_color, colorLabel),
+            active = preferredAccent != DeskBuddyAccent.AUTO,
+            onClick = onCycleColor
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_accessory, accessoryLabel),
+            active = activeAccessory != DeskBuddyAccessory.NONE,
+            onClick = onCycleAccessory
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_wellness),
+            active = state.deskBuddyWellnessEnabled,
+            onClick = onTriggerWellness
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_briefing),
+            active = false,
+            onClick = onTriggerBriefing
+        )
+        DeskBuddyHudChip(
+            label = if (pendingReminders > 0) {
+                "${stringResource(R.string.desk_buddy_hud_reminders)} ($pendingReminders)"
+            } else {
+                stringResource(R.string.desk_buddy_hud_reminders)
+            },
+            active = pendingReminders > 0,
+            onClick = onOpenReminders
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_activity, activityLabel),
+            active = state.deskBuddyManualActivity != null,
+            onClick = onCycleActivity
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_style, styleLabel),
+            active = state.deskBuddyStyleOffset != 0,
+            onClick = onCycleStyle
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_auto),
+            active = state.deskBuddyAutoSwitch,
+            onClick = onToggleAutoSwitch
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_alita),
+            active = false,
+            onClick = onSwitchToAlita
+        )
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_focus, focusTimeText),
+            active = state.deskBuddyFocusRunning,
+            onClick = onToggleFocus
+        )
+        if (canResetFocus) {
+            DeskBuddyHudChip(
+                label = "↺",
+                active = false,
+                onClick = onResetFocus
+            )
+        }
+        DeskBuddyHudChip(
+            label = stringResource(R.string.desk_buddy_hud_talk),
+            active = false,
+            onClick = onTriggerCheckIn
+        )
+    }
+}
+
+@Composable
+private fun DeskBuddyRemindersDialog(
+    state: ChatUiState,
+    hasCalendarPermission: Boolean,
+    onRequestCalendarPermission: () -> Unit,
+    onAddReminder: (String, String) -> Unit,
+    onToggleReminder: (String) -> Unit,
+    onDeleteReminder: (String) -> Unit,
+    onTriggerBriefing: () -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var titleDraft by remember { mutableStateOf("") }
+    var timeDraft by remember { mutableStateOf("") }
+    val langCode = Locale.getDefault().language.ifBlank { "fr" }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            modifier = Modifier
+                .padding(horizontal = 20.dp, vertical = 32.dp)
+                .widthIn(max = 440.dp)
+                .fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            ),
+            elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = stringResource(R.string.desk_buddy_reminders_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val weather = state.deskBuddyWeather
+                        Text(
+                            text = if (weather != null) {
+                                "${weather.cityName} · ${weather.temperatureC}°C · ${
+                                    DeskBuddyWeatherService.conditionLabel(weather.condition, langCode)
+                                }"
+                            } else {
+                                stringResource(R.string.desk_buddy_weather_loading)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onRefresh) {
+                            Text(stringResource(R.string.desk_buddy_reminders_refresh_btn))
+                        }
+                    }
+                }
+
+                if (!hasCalendarPermission) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onRequestCalendarPermission,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.desk_buddy_reminders_grant_calendar))
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = titleDraft,
+                        onValueChange = { titleDraft = it },
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.desk_buddy_reminders_add_hint)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = timeDraft,
+                        onValueChange = { input -> if (input.length <= 5) timeDraft = input },
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.desk_buddy_reminders_time_hint)) },
+                        modifier = Modifier.width(84.dp)
+                    )
+                    Button(
+                        onClick = {
+                            if (titleDraft.isNotBlank()) {
+                                onAddReminder(titleDraft, timeDraft)
+                                titleDraft = ""
+                                timeDraft = ""
+                            }
+                        },
+                        enabled = titleDraft.isNotBlank()
+                    ) {
+                        Text(stringResource(R.string.desk_buddy_reminders_add_btn))
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(6.dp))
+
+                if (state.deskBuddyReminders.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.desk_buddy_reminders_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                    ) {
+                        items(items = state.deskBuddyReminders, key = { it.id }) { rem ->
+                            ReminderListRow(
+                                reminder = rem,
+                                onToggle = { onToggleReminder(rem.id) },
+                                onDelete = { onDeleteReminder(rem.id) }
+                            )
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    OutlinedButton(onClick = onTriggerBriefing) {
+                        Text(stringResource(R.string.desk_buddy_reminders_briefing_btn))
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_close))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReminderListRow(
+    reminder: DeskBuddyReminder,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!reminder.fromCalendar) {
+            Checkbox(
+                checked = reminder.done,
+                onCheckedChange = { onToggle() }
+            )
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            val label = if (reminder.timeHm.isNotBlank()) {
+                "${reminder.timeHm} · ${reminder.title}"
+            } else {
+                reminder.title
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                textDecoration = if (reminder.done) TextDecoration.LineThrough else null,
+                color = if (reminder.done) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+            if (reminder.fromCalendar) {
+                Text(
+                    text = stringResource(R.string.desk_buddy_reminders_calendar_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        if (!reminder.fromCalendar) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = stringResource(R.string.action_delete),
+                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeskBuddyHudChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    alertHighlight: Boolean = false
+) {
+    val accentColor = if (alertHighlight) Color(0xFFEF4444) else Color(0xFF38BDF8)
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            alertHighlight -> Color(0xFF3A1014)
+            active -> Color(0xFF10253A)
+            else -> Color(0xFF0A101D).copy(alpha = 0.88f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active || alertHighlight) accentColor.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f)
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active || alertHighlight) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active || alertHighlight) accentColor else Color.White.copy(alpha = 0.85f),
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
+}
 
 /** 立即结束应用进程（隐私撤销授权后的合规退出，确保上报线程停止）。 */
 private fun exitAppSilently() {

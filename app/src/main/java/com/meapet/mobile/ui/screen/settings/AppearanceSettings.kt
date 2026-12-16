@@ -74,6 +74,8 @@ import androidx.compose.ui.window.PopupProperties
 import com.meapet.mobile.R
 import com.meapet.mobile.core.LocaleHelper
 import com.meapet.mobile.live2d.AvatarRenderType
+import com.meapet.mobile.live2d.DeskBuddyAccent
+import com.meapet.mobile.live2d.DeskBuddyAccessory
 import com.meapet.mobile.live2d.Live2dModelStore
 import com.meapet.mobile.settings.SettingsKeys
 import com.meapet.mobile.ui.theme.THEME_PRESETS
@@ -229,10 +231,12 @@ internal fun LanguageSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Live2dModelSection(
     state: SettingsUiState,
-    viewModel: SettingsViewModel
+    viewModel: SettingsViewModel,
+    darkTheme: Boolean = false
 ) {
     val pickModelZip = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -390,6 +394,124 @@ internal fun Live2dModelSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { viewModel.dismissLive2dFeedback() }
+        )
+    }
+
+    val selectedSpec = state.live2dModels.firstOrNull { it.id == state.activeLive2dModelId }
+    if (selectedSpec?.renderType?.isDeskBuddyEyes == true) {
+        Spacer(Modifier.height(10.dp))
+        SettingsSwitchRow(
+            label = stringResource(R.string.desk_buddy_auto_switch_label),
+            description = stringResource(R.string.desk_buddy_auto_switch_desc),
+            checked = state.deskBuddyAutoSwitch,
+            darkTheme = darkTheme,
+            onCheckedChange = { viewModel.updateDeskBuddyAutoSwitch(it) }
+        )
+        SettingsSwitchRow(
+            label = stringResource(R.string.desk_buddy_alita_relay_label),
+            description = stringResource(R.string.desk_buddy_alita_relay_desc),
+            checked = state.deskBuddyAlitaRelay,
+            darkTheme = darkTheme,
+            onCheckedChange = { viewModel.updateDeskBuddyAlitaRelay(it) }
+        )
+        SettingsSwitchRow(
+            label = stringResource(R.string.desk_buddy_beeps_label),
+            description = stringResource(R.string.desk_buddy_beeps_desc),
+            checked = state.deskBuddyBeeps,
+            darkTheme = darkTheme,
+            onCheckedChange = { viewModel.updateDeskBuddyBeeps(it) }
+        )
+
+        var cityDraft by remember(state.deskBuddyWeatherCity) { mutableStateOf(state.deskBuddyWeatherCity) }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = cityDraft,
+                onValueChange = { cityDraft = it },
+                singleLine = true,
+                label = { Text(stringResource(R.string.desk_buddy_weather_city_label)) },
+                placeholder = { Text(stringResource(R.string.desk_buddy_weather_city_hint)) },
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { viewModel.updateDeskBuddyWeatherCity(cityDraft) },
+                enabled = cityDraft.trim() != state.deskBuddyWeatherCity
+            ) {
+                Text(stringResource(R.string.desk_buddy_weather_city_save))
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.desk_buddy_color_section_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        val colorOptions = listOf(
+            DeskBuddyAccent.AUTO to R.string.desk_buddy_color_auto,
+            DeskBuddyAccent.ELECTRIC_CYAN to R.string.desk_buddy_color_cyan,
+            DeskBuddyAccent.ESP_PERIWINKLE to R.string.desk_buddy_color_periwinkle,
+            DeskBuddyAccent.NEON_MINT to R.string.desk_buddy_color_mint,
+            DeskBuddyAccent.WARM_AMBER to R.string.desk_buddy_color_amber,
+            DeskBuddyAccent.MATRIX_GREEN to R.string.desk_buddy_color_matrix,
+            DeskBuddyAccent.CYBER_PINK to R.string.desk_buddy_color_pink
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val activeAccent = DeskBuddyAccent.fromPref(state.deskBuddyOledColor)
+            colorOptions.forEach { (accent, labelRes) ->
+                FilterChipLike(
+                    label = stringResource(labelRes),
+                    selected = activeAccent == accent,
+                    enabled = true,
+                    onClick = { viewModel.updateDeskBuddyOledColor(accent.name) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.desk_buddy_accessory_section_label),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        val accessoryOptions = listOf(
+            DeskBuddyAccessory.NONE to R.string.desk_buddy_acc_none,
+            DeskBuddyAccessory.SUNGLASSES to R.string.desk_buddy_acc_sunglasses,
+            DeskBuddyAccessory.SANTA_HAT to R.string.desk_buddy_acc_santa,
+            DeskBuddyAccessory.HEADBAND to R.string.desk_buddy_acc_headband,
+            DeskBuddyAccessory.CYBER_VISOR to R.string.desk_buddy_acc_visor
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val activeAccessory = DeskBuddyAccessory.fromPref(state.deskBuddyAccessory)
+            accessoryOptions.forEach { (acc, labelRes) ->
+                FilterChipLike(
+                    label = stringResource(labelRes),
+                    selected = activeAccessory == acc,
+                    enabled = true,
+                    onClick = { viewModel.updateDeskBuddyAccessory(acc.name) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        SettingsSwitchRow(
+            label = stringResource(R.string.desk_buddy_wellness_label),
+            description = stringResource(R.string.desk_buddy_wellness_desc),
+            checked = state.deskBuddyWellness,
+            darkTheme = darkTheme,
+            onCheckedChange = { viewModel.updateDeskBuddyWellness(it) }
         )
     }
 

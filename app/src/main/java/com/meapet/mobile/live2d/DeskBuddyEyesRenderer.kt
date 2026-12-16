@@ -10,9 +10,11 @@ import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.SystemClock
+import java.time.LocalDateTime
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -77,6 +79,30 @@ data class DeskBuddyGazeState(
     val y: Float
 )
 
+data class DeskBuddyRenderOptions(
+    val autoSwitchEnabled: Boolean = false,
+    val manualStyleOffset: Int = 0,
+    val clockPinned: Boolean = false,
+    val focusActive: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val batteryPct: Int = -1,
+    val imuTiltX: Float = 0f,
+    val imuTiltY: Float = 0f,
+    val langCode: String = "fr",
+    val micActive: Boolean = false,
+    val micLevel: Float = 0f,
+    val weatherTempC: Int? = null,
+    val weatherCondition: DeskBuddyWeatherCondition? = null,
+    val nextReminderSummary: String = "",
+    val manualIdleActivity: DeskBuddyIdleActivity? = null,
+    val preferredAccent: DeskBuddyAccent = DeskBuddyAccent.AUTO,
+    val accessory: DeskBuddyAccessory = DeskBuddyAccessory.NONE,
+    val guardArmed: Boolean = false,
+    val guardAlertActive: Boolean = false,
+    val beatVisualizerActive: Boolean = false,
+    val beatLevel: Float = 0f
+)
+
 /**
  * Renders the 3 Desk Buddy OLED eyes-only models (`PIXEL_OLED`, `VECTOR_SMOOTH`, `ALITA_CYBER_EYES`)
  * on a pure `#000000` OLED battery-saving background with:
@@ -124,6 +150,14 @@ class DeskBuddyEyesRenderer {
     }
     private val rectTmp = RectF()
     private val pathTmp = Path()
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
+    }
+    private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
 
     fun isLoaded(): Boolean = loaded
 
@@ -182,7 +216,8 @@ class DeskBuddyEyesRenderer {
         dragY: Float,
         opacity: Float = 1f,
         isOverlay: Boolean = false,
-        isImmersive: Boolean = false
+        isImmersive: Boolean = false,
+        options: DeskBuddyRenderOptions = DeskBuddyRenderOptions()
     ) {
         if (!loaded || viewWidth <= 0 || viewHeight <= 0 || shaderProgramId == 0 || textureId == 0) return
         val bmp = bitmap ?: return
@@ -192,27 +227,57 @@ class DeskBuddyEyesRenderer {
         val dtSec = if (lastFrameMs > 0L) ((nowMs - lastFrameMs).coerceIn(1L, 80L) / 1000f) else 0.016f
         lastFrameMs = nowMs
 
-        val effectiveEmotion = computeIdleExpression(nowMs, currentEmotion)
+        val baseEmotion = if (options.focusActive && currentEmotion == Live2dEmotion.EMOTION_NORMAL) {
+            Live2dEmotion.EMOTION_SERIEUX
+        } else {
+            currentEmotion
+        }
+        val effectiveEmotion = computeIdleExpression(nowMs, baseEmotion)
         val preset = resolveEyePreset(effectiveEmotion)
         val idleGaze = computeIdleGaze(nowMs, preset.canonicalEmotion)
         val hasDrag = abs(dragX) > 0.02f || abs(dragY) > 0.02f
-        val targetX = if (hasDrag) dragX.coerceIn(-1f, 1f) else idleGaze.x
-        val targetY = if (hasDrag) dragY.coerceIn(-0.6f, 0.6f) else idleGaze.y
+        val targetX = if (hasDrag) {
+            dragX.coerceIn(-1f, 1f)
+        } else {
+            (idleGaze.x + options.imuTiltX * 0.45f).coerceIn(-1f, 1f)
+        }
+        val targetY = if (hasDrag) {
+            dragY.coerceIn(-0.6f, 0.6f)
+        } else {
+            (idleGaze.y + options.imuTiltY * 0.35f).coerceIn(-0.6f, 0.6f)
+        }
         val lerpAlpha = (dtSec * if (hasDrag) 14f else 6.5f).coerceIn(0.05f, 0.55f)
         smoothGazeX += (targetX - smoothGazeX) * lerpAlpha
         smoothGazeY += (targetY - smoothGazeY) * lerpAlpha
 
         val blinkWeight = computeBlinkWeight(nowMs, preset.canonicalEmotion)
         val pulse = 0.5f + 0.5f * sin(nowMs * 0.0045).toFloat()
+        val mouthOpen = if (options.isSpeaking) {
+            val raw = 0.55f + 0.45f * sin(nowMs * 0.022).toFloat() * cos(nowMs * 0.011).toFloat()
+            raw.coerceIn(0.18f, 1.0f)
+        } else {
+            0f
+        }
+        val visualPhase = DeskBuddyCompanionEngine.resolveVisualPhase(
+            baseStyle = style,
+            nowMs = nowMs,
+            autoSwitchEnabled = options.autoSwitchEnabled && !isOverlay,
+            manualStyleOffset = options.manualStyleOffset,
+            clockPinned = options.clockPinned && !isOverlay,
+            preferredAccent = options.preferredAccent
+        )
 
         // Render procedurally onto 640x360 canvas
         renderCanvas(
             cvs = cvs,
             preset = preset,
+            phase = visualPhase,
             gazeX = smoothGazeX,
             gazeY = smoothGazeY,
             blinkWeight = blinkWeight,
             pulse = pulse,
+            mouthOpen = mouthOpen,
+            options = options,
             isOverlay = isOverlay
         )
 
@@ -283,10 +348,13 @@ class DeskBuddyEyesRenderer {
     private fun renderCanvas(
         cvs: Canvas,
         preset: DeskBuddyEyePreset,
+        phase: DeskBuddyVisualPhase,
         gazeX: Float,
         gazeY: Float,
         blinkWeight: Float,
         pulse: Float,
+        mouthOpen: Float,
+        options: DeskBuddyRenderOptions,
         isOverlay: Boolean
     ) {
         if (isOverlay) {
@@ -309,24 +377,141 @@ class DeskBuddyEyesRenderer {
         val rightOpen = (preset.openRight * (1f - blinkWeight)).coerceIn(0f, 1f)
 
         val primaryColor = when {
+            options.guardAlertActive -> Color.rgb(255, 56, 72)
             preset.isAlertColor -> Color.rgb(255, 118, 56)
             preset.shape == DeskBuddyEyeShape.ANGRY -> Color.rgb(255, 86, 72)
             preset.isDimmed -> Color.rgb(92, 198, 224)
+            phase.accent == DeskBuddyAccent.ESP_PERIWINKLE -> Color.rgb(112, 166, 255)
+            phase.accent == DeskBuddyAccent.NEON_MINT -> Color.rgb(54, 244, 186)
+            phase.accent == DeskBuddyAccent.WARM_AMBER -> Color.rgb(255, 196, 86)
+            phase.accent == DeskBuddyAccent.MATRIX_GREEN -> Color.rgb(52, 245, 98)
+            phase.accent == DeskBuddyAccent.CYBER_PINK -> Color.rgb(255, 86, 198)
             else -> Color.rgb(42, 232, 255)
         }
         val coreColor = when {
+            options.guardAlertActive -> Color.rgb(255, 206, 206)
             preset.isAlertColor -> Color.rgb(255, 212, 168)
             preset.shape == DeskBuddyEyeShape.ANGRY -> Color.rgb(255, 186, 174)
             preset.isDimmed -> Color.rgb(154, 224, 240)
+            phase.accent == DeskBuddyAccent.ESP_PERIWINKLE -> Color.rgb(210, 228, 255)
+            phase.accent == DeskBuddyAccent.NEON_MINT -> Color.rgb(208, 255, 240)
+            phase.accent == DeskBuddyAccent.WARM_AMBER -> Color.rgb(255, 238, 194)
+            phase.accent == DeskBuddyAccent.MATRIX_GREEN -> Color.rgb(206, 255, 218)
+            phase.accent == DeskBuddyAccent.CYBER_PINK -> Color.rgb(255, 214, 242)
             else -> Color.rgb(214, 252, 255)
         }
 
-        when (style) {
+        val nowClock = LocalDateTime.now()
+        val nowMs = SystemClock.uptimeMillis()
+        // Subtle 1-px/minute OLED burn-in drift
+        val driftX = ((nowClock.minute % 5) - 2) * 1.2f
+        val driftY = (((nowClock.minute / 5) % 3) - 1) * 1.2f
+
+        // Top-center subtle hardware LED dot + optional mic audio equalizer
+        drawHardwareStatusLed(
+            cvs = cvs,
+            driftX = driftX,
+            driftY = driftY,
+            isSpeaking = options.isSpeaking,
+            batteryPct = options.batteryPct,
+            isDimmed = preset.isDimmed,
+            micActive = options.micActive,
+            micLevel = options.micLevel,
+            guardArmed = options.guardArmed,
+            guardAlertActive = options.guardAlertActive,
+            pulse = pulse
+        )
+
+        if (!isOverlay && options.guardArmed) {
+            drawDeskGuardOverlayReticle(
+                cvs = cvs,
+                guardAlertActive = options.guardAlertActive,
+                pulse = pulse,
+                driftX = driftX,
+                driftY = driftY
+            )
+        }
+
+        val activeStyle = phase.style
+        // Big OLED Clock focus mode (when pinned or during periodic clock window & no urgent active alert/talking)
+        val showFullClock = !isOverlay && phase.isClockFocus &&
+            !options.isSpeaking &&
+            !options.guardAlertActive &&
+            !preset.isAlertColor &&
+            preset.shape != DeskBuddyEyeShape.ANGRY &&
+            preset.shape != DeskBuddyEyeShape.BLUSH
+
+        if (showFullClock) {
+            drawBigOledClockScreen(
+                cvs = cvs,
+                nowClock = nowClock,
+                preset = preset,
+                gazeX = gazeX,
+                leftOpen = leftOpen,
+                rightOpen = rightOpen,
+                primaryColor = primaryColor,
+                coreColor = coreColor,
+                batteryPct = options.batteryPct,
+                langCode = options.langCode,
+                weatherTempC = options.weatherTempC,
+                weatherCondition = options.weatherCondition,
+                nextReminderSummary = options.nextReminderSummary,
+                driftX = driftX,
+                driftY = driftY
+            )
+            drawNotificationBadge(cvs, preset.badge, primaryColor, coreColor, pulse)
+            return
+        }
+
+        val baseEmotionForActivity = if (options.focusActive && currentEmotion == Live2dEmotion.EMOTION_NORMAL) {
+            Live2dEmotion.EMOTION_SERIEUX
+        } else {
+            currentEmotion
+        }
+        val idleActivity = if (isOverlay) {
+            DeskBuddyIdleActivity.NONE
+        } else {
+            DeskBuddyCompanionEngine.resolveIdleActivity(
+                now = nowClock,
+                nowMs = nowMs,
+                baseCanonicalEmotion = baseEmotionForActivity,
+                isSpeaking = options.isSpeaking,
+                focusActive = options.focusActive,
+                isClockFocus = showFullClock,
+                manualOverride = options.manualIdleActivity
+            )
+        }
+
+        val showHeadphones = idleActivity == DeskBuddyIdleActivity.MUSIC_HEADPHONES ||
+            (!isOverlay && options.beatVisualizerActive)
+
+        val beatBounceY = if (!isOverlay && options.beatVisualizerActive) {
+            -options.beatLevel.coerceIn(0f, 1f) * 10f
+        } else {
+            0f
+        }
+        val beatScale = if (!isOverlay && options.beatVisualizerActive) {
+            1f + options.beatLevel.coerceIn(0f, 1f) * 0.055f
+        } else {
+            1f
+        }
+
+        cvs.save()
+        if (beatScale != 1f || beatBounceY != 0f) {
+            cvs.translate(0f, beatBounceY)
+            cvs.scale(beatScale, beatScale, TEX_WIDTH * 0.50f, TEX_HEIGHT * 0.50f)
+        }
+
+        if (showHeadphones) {
+            drawMusicHeadphonesBack(cvs, primaryColor, coreColor, pulse, driftX, driftY)
+        }
+
+        when (activeStyle) {
             DeskBuddyStyle.PIXEL_OLED -> drawPixelOledEyes(
                 cvs, preset, gazeX, gazeY, leftOpen, rightOpen, primaryColor, coreColor, pulse
             )
             DeskBuddyStyle.VECTOR_SMOOTH -> drawVectorSmoothEyes(
-                cvs, preset, gazeX, gazeY, leftOpen, rightOpen, primaryColor, coreColor, pulse
+                cvs, preset, phase.accent, gazeX, gazeY, leftOpen, rightOpen, primaryColor, coreColor, pulse
             )
             DeskBuddyStyle.ALITA_CYBER_EYES -> drawMangaRobotEyes(
                 cvs, preset, gazeX, gazeY, leftOpen, rightOpen, primaryColor, coreColor, pulse
@@ -334,7 +519,68 @@ class DeskBuddyEyesRenderer {
         }
 
         if (preset.hasBlush) {
-            drawBlushCheeks(cvs, style, pulse)
+            drawBlushCheeks(cvs, activeStyle, pulse)
+        }
+
+        if (!isOverlay && options.accessory != DeskBuddyAccessory.NONE) {
+            drawEyeAccessory(
+                cvs = cvs,
+                accessory = options.accessory,
+                gazeX = gazeX,
+                gazeY = gazeY,
+                primaryColor = primaryColor,
+                coreColor = coreColor,
+                pulse = pulse,
+                driftX = driftX,
+                driftY = driftY
+            )
+        }
+
+        if (mouthOpen > 0.05f) {
+            drawTalkingMouth(cvs, activeStyle, mouthOpen, primaryColor, coreColor)
+        }
+
+        cvs.restore()
+
+        if (idleActivity != DeskBuddyIdleActivity.NONE) {
+            drawIdleActivityForeground(
+                cvs = cvs,
+                activity = idleActivity,
+                nowMs = nowMs,
+                primaryColor = primaryColor,
+                coreColor = coreColor,
+                pulse = pulse,
+                driftX = driftX,
+                driftY = driftY
+            )
+        }
+
+        if (!isOverlay && options.beatVisualizerActive) {
+            drawMusicBeatSpectrum(
+                cvs = cvs,
+                nowMs = nowMs,
+                micLevel = options.micLevel,
+                beatLevel = options.beatLevel,
+                primaryColor = primaryColor,
+                coreColor = coreColor,
+                driftX = driftX,
+                driftY = driftY
+            )
+        }
+
+        if (!isOverlay) {
+            drawMiniOledClockHud(
+                cvs = cvs,
+                nowClock = nowClock,
+                batteryPct = options.batteryPct,
+                langCode = options.langCode,
+                weatherTempC = options.weatherTempC,
+                weatherCondition = options.weatherCondition,
+                primaryColor = primaryColor,
+                coreColor = coreColor,
+                driftX = driftX,
+                driftY = driftY
+            )
         }
 
         drawNotificationBadge(cvs, preset.badge, primaryColor, coreColor, pulse)
@@ -570,6 +816,7 @@ class DeskBuddyEyesRenderer {
     private fun drawVectorSmoothEyes(
         cvs: Canvas,
         preset: DeskBuddyEyePreset,
+        accent: DeskBuddyAccent,
         gazeX: Float,
         gazeY: Float,
         leftOpen: Float,
@@ -592,6 +839,7 @@ class DeskBuddyEyesRenderer {
             scale = leftScale,
             isLeft = true,
             shape = preset.shape,
+            accent = accent,
             openFactor = leftOpen,
             gazeX = gazeX,
             gazeY = gazeY,
@@ -606,6 +854,7 @@ class DeskBuddyEyesRenderer {
             scale = rightScale,
             isLeft = false,
             shape = preset.shape,
+            accent = accent,
             openFactor = rightOpen,
             gazeX = gazeX,
             gazeY = gazeY,
@@ -622,6 +871,7 @@ class DeskBuddyEyesRenderer {
         scale: Float,
         isLeft: Boolean,
         shape: DeskBuddyEyeShape,
+        accent: DeskBuddyAccent,
         openFactor: Float,
         gazeX: Float,
         gazeY: Float,
@@ -684,9 +934,14 @@ class DeskBuddyEyesRenderer {
         cvs.save()
         if (shape == DeskBuddyEyeShape.ANGRY) {
             cvs.rotate(if (isLeft) 16f else -16f, cx, cy)
+        } else if (shape == DeskBuddyEyeShape.CURIOUS) {
+            cvs.rotate(if (isLeft) -7.5f else 7.5f, cx, cy)
         } else if (shape == DeskBuddyEyeShape.SLY_MALICE && isLeft) {
             rectTmp.top = cy - effectiveHalfH * 0.55f
         }
+
+        val pureEspCapsule = accent == DeskBuddyAccent.ESP_PERIWINKLE &&
+            (shape == DeskBuddyEyeShape.NORMAL || shape == DeskBuddyEyeShape.CURIOUS || shape == DeskBuddyEyeShape.WIDE_EYES)
 
         // Neon glow + rounded OLED eye shell
         cvs.drawRoundRect(rectTmp, 38f * scale, 38f * scale, glowPaint)
@@ -701,20 +956,27 @@ class DeskBuddyEyesRenderer {
         cvs.drawRoundRect(rectTmp, 38f * scale, 38f * scale, solidPaint)
         solidPaint.shader = null
 
-        // Pupil cutout moving with gaze (smaller pinpoint pupil when making big wide eyes)
-        val pupilX = cx + gazeX * 22f * scale
-        val pupilY = cy - gazeY * 14f * scale
-        val pupilHalfW = if (shape == DeskBuddyEyeShape.WIDE_EYES) 12f else 18f
-        val pupilHalfH = if (shape == DeskBuddyEyeShape.WIDE_EYES) 14f else 24f
-        solidPaint.color = Color.rgb(6, 16, 28)
-        rectTmp.set(pupilX - pupilHalfW * scale, pupilY - pupilHalfH * scale * openFactor, pupilX + pupilHalfW * scale, pupilY + pupilHalfH * scale * openFactor)
-        cvs.drawRoundRect(rectTmp, 16f, 16f, solidPaint)
+        if (pureEspCapsule) {
+            // Hardware ESP32-S3 capsule style: clean glowing periwinkle oval with soft specular sheen
+            solidPaint.color = Color.argb(120, 255, 255, 255)
+            cvs.drawCircle(cx + gazeX * 10f - 18f * scale, cy - gazeY * 8f - 18f * scale * openFactor, 9.5f * scale, solidPaint)
+            cvs.drawCircle(cx + gazeX * 10f - 5f * scale, cy - gazeY * 8f - 28f * scale * openFactor, 4.5f * scale, solidPaint)
+        } else {
+            // Pupil cutout moving with gaze (smaller pinpoint pupil when making big wide eyes)
+            val pupilX = cx + gazeX * 22f * scale
+            val pupilY = cy - gazeY * 14f * scale
+            val pupilHalfW = if (shape == DeskBuddyEyeShape.WIDE_EYES) 12f else 18f
+            val pupilHalfH = if (shape == DeskBuddyEyeShape.WIDE_EYES) 14f else 24f
+            solidPaint.color = Color.rgb(6, 16, 28)
+            rectTmp.set(pupilX - pupilHalfW * scale, pupilY - pupilHalfH * scale * openFactor, pupilX + pupilHalfW * scale, pupilY + pupilHalfH * scale * openFactor)
+            cvs.drawRoundRect(rectTmp, 16f, 16f, solidPaint)
 
-        // Crisp specular highlight dot
-        solidPaint.color = Color.argb(235, 255, 255, 255)
-        cvs.drawCircle(pupilX - 9f * scale, pupilY - 12f * scale * openFactor, if (shape == DeskBuddyEyeShape.WIDE_EYES) 8.5f * scale else 6.5f * scale, solidPaint)
-        if (shape == DeskBuddyEyeShape.WIDE_EYES) {
-            cvs.drawCircle(pupilX + 10f * scale, pupilY + 9f * scale * openFactor, 4.2f * scale, solidPaint)
+            // Crisp specular highlight dot
+            solidPaint.color = Color.argb(235, 255, 255, 255)
+            cvs.drawCircle(pupilX - 9f * scale, pupilY - 12f * scale * openFactor, if (shape == DeskBuddyEyeShape.WIDE_EYES) 8.5f * scale else 6.5f * scale, solidPaint)
+            if (shape == DeskBuddyEyeShape.WIDE_EYES) {
+                cvs.drawCircle(pupilX + 10f * scale, pupilY + 9f * scale * openFactor, 4.2f * scale, solidPaint)
+            }
         }
 
         // Heavy sleepy / focused top eyelid cover
@@ -724,7 +986,7 @@ class DeskBuddyEyesRenderer {
                 DeskBuddyEyeShape.FOCUSED -> effectiveHalfH * 0.62f
                 else -> effectiveHalfH * 0.52f
             }
-            solidPaint.color = Color.argb(185, 8, 16, 28)
+            solidPaint.color = Color.argb(195, 4, 10, 20)
             rectTmp.set(cx - halfW - 6f, topY - 8f, cx + halfW + 6f, topY + lidDrop)
             cvs.drawRect(rectTmp, solidPaint)
             strokePaint.color = primaryColor
@@ -1187,6 +1449,680 @@ class DeskBuddyEyesRenderer {
         pathTmp.lineTo(x - size * 0.5f, y + size * 0.5f)
         pathTmp.lineTo(x + size * 0.5f, y + size * 0.5f)
         cvs.drawPath(pathTmp, paint)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // Hardware Desk Buddy Enhancements: LED Dot, OLED Clocks, Reactive Mouth
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    private fun drawHardwareStatusLed(
+        cvs: Canvas,
+        driftX: Float,
+        driftY: Float,
+        isSpeaking: Boolean,
+        batteryPct: Int,
+        isDimmed: Boolean,
+        micActive: Boolean,
+        micLevel: Float,
+        guardArmed: Boolean,
+        guardAlertActive: Boolean,
+        pulse: Float
+    ) {
+        val cx = TEX_WIDTH * 0.50f + driftX
+        val cy = 20f + driftY
+        val ledColor = when {
+            guardAlertActive -> if (pulse > 0.45f) Color.rgb(255, 52, 68) else Color.rgb(255, 168, 48)
+            guardArmed -> Color.rgb(255, 168, 48)
+            batteryPct in 1..15 -> Color.rgb(255, 168, 48)
+            isSpeaking -> Color.rgb(56, 232, 255)
+            micActive && micLevel > 0.28f -> Color.rgb(120, 255, 214)
+            isDimmed -> Color.rgb(64, 180, 140)
+            else -> Color.rgb(52, 211, 153)
+        }
+        val glowAlpha = if (guardAlertActive || isSpeaking || (micActive && micLevel > 0.28f)) {
+            (115 + (pulse * 95).toInt())
+        } else {
+            (55 + (pulse * 35).toInt())
+        }
+        glowPaint.color = Color.argb(glowAlpha.coerceIn(40, 220), Color.red(ledColor), Color.green(ledColor), Color.blue(ledColor))
+        cvs.drawCircle(cx, cy, if (guardAlertActive || isSpeaking) 9.5f else 6.5f, glowPaint)
+        solidPaint.color = ledColor
+        cvs.drawCircle(cx, cy, 4.4f, solidPaint)
+
+        // Tiny glowing MIC equalizer bars next to status LED when Mic is listening
+        if (micActive) {
+            val level = micLevel.coerceIn(0.06f, 1f)
+            val barColor = if (level > 0.25f) Color.rgb(56, 232, 255) else Color.rgb(52, 211, 153)
+            solidPaint.color = barColor
+            val multipliers = floatArrayOf(0.55f, 1.0f, 0.72f, 0.90f)
+            for ((idx, mult) in multipliers.withIndex()) {
+                val bx = cx + 16f + idx * 6.5f
+                val h = 3.5f + level * 13f * mult
+                rectTmp.set(bx - 1.8f, cy - h * 0.5f, bx + 1.8f, cy + h * 0.5f)
+                cvs.drawRoundRect(rectTmp, 1.5f, 1.5f, solidPaint)
+            }
+        }
+    }
+
+    private fun drawDeskGuardOverlayReticle(
+        cvs: Canvas,
+        guardAlertActive: Boolean,
+        pulse: Float,
+        driftX: Float,
+        driftY: Float
+    ) {
+        val guardColor = if (guardAlertActive) Color.rgb(255, 64, 78) else Color.rgb(255, 176, 56)
+        val alpha = if (guardAlertActive) (165 + (pulse * 85).toInt()).coerceIn(140, 255) else 115
+        strokePaint.color = Color.argb(alpha, Color.red(guardColor), Color.green(guardColor), Color.blue(guardColor))
+        strokePaint.strokeWidth = if (guardAlertActive) 3.2f else 2.2f
+
+        val m = 14f
+        val arm = 22f
+        val top = 46f
+        val bottom = TEX_HEIGHT - m
+        // Four subtle OLED targeting corner brackets
+        cvs.drawLine(m, top, m + arm, top, strokePaint)
+        cvs.drawLine(m, top, m, top + arm, strokePaint)
+        cvs.drawLine(TEX_WIDTH - m, top, TEX_WIDTH - m - arm, top, strokePaint)
+        cvs.drawLine(TEX_WIDTH - m, top, TEX_WIDTH - m, top + arm, strokePaint)
+        cvs.drawLine(m, bottom, m + arm, bottom, strokePaint)
+        cvs.drawLine(m, bottom, m, bottom - arm, strokePaint)
+        cvs.drawLine(TEX_WIDTH - m, bottom, TEX_WIDTH - m - arm, bottom, strokePaint)
+        cvs.drawLine(TEX_WIDTH - m, bottom, TEX_WIDTH - m, bottom - arm, strokePaint)
+
+        textPaint.textSize = 14.5f
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.color = Color.argb((170 + (pulse * 75).toInt()).coerceIn(130, 255), Color.red(guardColor), Color.green(guardColor), Color.blue(guardColor))
+        val tag = if (guardAlertActive) "GUARD · ALERT!" else "GUARD"
+        cvs.drawText(tag, TEX_WIDTH * 0.50f + driftX, 42f + driftY, textPaint)
+        textPaint.textAlign = Paint.Align.LEFT
+    }
+
+    private fun drawMiniOledClockHud(
+        cvs: Canvas,
+        nowClock: LocalDateTime,
+        batteryPct: Int,
+        langCode: String,
+        weatherTempC: Int?,
+        weatherCondition: DeskBuddyWeatherCondition?,
+        primaryColor: Int,
+        coreColor: Int,
+        driftX: Float,
+        driftY: Float
+    ) {
+        val timeText = DeskBuddyCompanionEngine.formatClockHm(nowClock)
+        val dateText = DeskBuddyCompanionEngine.formatShortDate(nowClock, langCode)
+        val batSuffix = if (batteryPct in 0..100) "  ·  $batteryPct%" else ""
+        val hudLine = "$timeText  ·  $dateText$batSuffix"
+
+        val startX = 24f + driftX
+        val baseY = 34f + driftY
+        textPaint.textSize = 18.5f
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.color = Color.argb(190, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        cvs.drawText(hudLine, startX, baseY, textPaint)
+
+        if (weatherTempC != null && weatherCondition != null) {
+            val rightAnchor = TEX_WIDTH - 24f + driftX
+            val tempText = "${weatherTempC}°C"
+            textPaint.textAlign = Paint.Align.RIGHT
+            textPaint.color = Color.argb(205, Color.red(coreColor), Color.green(coreColor), Color.blue(coreColor))
+            cvs.drawText(tempText, rightAnchor, baseY, textPaint)
+            val iconX = rightAnchor - textPaint.measureText(tempText) - 18f
+            drawPixelWeatherIcon(cvs, iconX, baseY - 6f, weatherCondition, primaryColor, coreColor, scale = 0.85f)
+            textPaint.textAlign = Paint.Align.LEFT
+        }
+    }
+
+    private fun drawBigOledClockScreen(
+        cvs: Canvas,
+        nowClock: LocalDateTime,
+        preset: DeskBuddyEyePreset,
+        gazeX: Float,
+        leftOpen: Float,
+        rightOpen: Float,
+        primaryColor: Int,
+        coreColor: Int,
+        batteryPct: Int,
+        langCode: String,
+        weatherTempC: Int?,
+        weatherCondition: DeskBuddyWeatherCondition?,
+        nextReminderSummary: String,
+        driftX: Float,
+        driftY: Float
+    ) {
+        val cx = TEX_WIDTH * 0.50f + driftX
+        // Miniature peeking animated eyes sitting gracefully above the big digital clock
+        val miniEyeY = 82f + driftY
+        val miniGap = 44f
+        val miniW = 24f
+        glowPaint.color = Color.argb(85, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        solidPaint.color = coreColor
+
+        for (dir in floatArrayOf(-1f, 1f)) {
+            val ex = cx + dir * miniGap + gazeX * 10f
+            val h = if (dir < 0f) max(4f, 22f * leftOpen) else max(4f, 22f * rightOpen)
+            rectTmp.set(ex - miniW * 0.5f, miniEyeY - h * 0.5f, ex + miniW * 0.5f, miniEyeY + h * 0.5f)
+            cvs.drawRoundRect(rectTmp, 10f, 10f, glowPaint)
+            cvs.drawRoundRect(rectTmp, 10f, 10f, solidPaint)
+        }
+
+        // Large glowing OLED time
+        val timeText = DeskBuddyCompanionEngine.formatClockHm(nowClock)
+        val clockY = 218f + driftY
+        clockPaint.textSize = 118f
+        clockPaint.textAlign = Paint.Align.CENTER
+        clockPaint.color = Color.argb(85, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        clockPaint.maskFilter = BlurMaskFilter(14f, BlurMaskFilter.Blur.NORMAL)
+        cvs.drawText(timeText, cx, clockY, clockPaint)
+        clockPaint.maskFilter = null
+        clockPaint.color = coreColor
+        cvs.drawText(timeText, cx, clockY, clockPaint)
+
+        // Subtle seconds progress bar under the digits
+        val secFrac = (nowClock.second / 59f).coerceIn(0f, 1f)
+        val barW = 240f
+        val barY = 244f + driftY
+        solidPaint.color = Color.argb(48, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        rectTmp.set(cx - barW * 0.5f, barY, cx + barW * 0.5f, barY + 4f)
+        cvs.drawRoundRect(rectTmp, 2f, 2f, solidPaint)
+        solidPaint.color = primaryColor
+        rectTmp.set(cx - barW * 0.5f, barY, cx - barW * 0.5f + barW * secFrac, barY + 4f)
+        cvs.drawRoundRect(rectTmp, 2f, 2f, solidPaint)
+
+        // Date, weather & battery footer
+        val dateText = DeskBuddyCompanionEngine.formatShortDate(nowClock, langCode)
+        val weatherPart = if (weatherTempC != null) "  ·  ${weatherTempC}°C" else ""
+        val batPart = if (batteryPct in 0..100) "  ·  $batteryPct%" else ""
+        val footer = "$dateText$weatherPart$batPart"
+        textPaint.textSize = 20f
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.color = Color.argb(205, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        cvs.drawText(footer, cx, 282f + driftY, textPaint)
+
+        if (weatherCondition != null) {
+            val w = textPaint.measureText(footer)
+            drawPixelWeatherIcon(cvs, cx + w * 0.5f + 18f, 275f + driftY, weatherCondition, primaryColor, coreColor, scale = 0.9f)
+        }
+
+        // Next reminder line (if any)
+        if (nextReminderSummary.isNotBlank()) {
+            val clipped = if (nextReminderSummary.length > 38) {
+                nextReminderSummary.take(37) + "…"
+            } else {
+                nextReminderSummary
+            }
+            textPaint.textSize = 17.5f
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.color = Color.argb(215, Color.red(coreColor), Color.green(coreColor), Color.blue(coreColor))
+            cvs.drawText("⏰ $clipped", cx, 316f + driftY, textPaint)
+        }
+        textPaint.textAlign = Paint.Align.LEFT
+    }
+
+    private fun drawPixelWeatherIcon(
+        cvs: Canvas,
+        cx: Float,
+        cy: Float,
+        condition: DeskBuddyWeatherCondition,
+        primaryColor: Int,
+        coreColor: Int,
+        scale: Float = 1f
+    ) {
+        val s = 10f * scale
+        when (condition) {
+            DeskBuddyWeatherCondition.CLEAR -> {
+                val sunColor = Color.rgb(255, 204, 72)
+                solidPaint.color = sunColor
+                cvs.drawCircle(cx, cy, s * 0.48f, solidPaint)
+                strokePaint.color = sunColor
+                strokePaint.strokeWidth = 2.0f * scale
+                for (i in 0 until 8) {
+                    val ang = i * (PI / 4.0)
+                    cvs.drawLine(
+                        cx + (cos(ang) * s * 0.68f).toFloat(),
+                        cy + (sin(ang) * s * 0.68f).toFloat(),
+                        cx + (cos(ang) * s * 0.95f).toFloat(),
+                        cy + (sin(ang) * s * 0.95f).toFloat(),
+                        strokePaint
+                    )
+                }
+            }
+            DeskBuddyWeatherCondition.PARTLY_CLOUDY -> {
+                solidPaint.color = Color.rgb(255, 204, 72)
+                cvs.drawCircle(cx - s * 0.32f, cy - s * 0.25f, s * 0.36f, solidPaint)
+                solidPaint.color = coreColor
+                rectTmp.set(cx - s * 0.55f, cy - s * 0.15f, cx + s * 0.78f, cy + s * 0.45f)
+                cvs.drawRoundRect(rectTmp, 5f * scale, 5f * scale, solidPaint)
+                cvs.drawCircle(cx + s * 0.12f, cy - s * 0.12f, s * 0.36f, solidPaint)
+            }
+            DeskBuddyWeatherCondition.CLOUDY, DeskBuddyWeatherCondition.FOG -> {
+                solidPaint.color = Color.argb(210, Color.red(coreColor), Color.green(coreColor), Color.blue(coreColor))
+                rectTmp.set(cx - s * 0.72f, cy - s * 0.15f, cx + s * 0.72f, cy + s * 0.45f)
+                cvs.drawRoundRect(rectTmp, 5f * scale, 5f * scale, solidPaint)
+                cvs.drawCircle(cx - s * 0.12f, cy - s * 0.18f, s * 0.38f, solidPaint)
+                cvs.drawCircle(cx + s * 0.28f, cy - s * 0.08f, s * 0.28f, solidPaint)
+            }
+            DeskBuddyWeatherCondition.RAIN -> {
+                solidPaint.color = coreColor
+                rectTmp.set(cx - s * 0.70f, cy - s * 0.35f, cx + s * 0.70f, cy + s * 0.15f)
+                cvs.drawRoundRect(rectTmp, 4f * scale, 4f * scale, solidPaint)
+                strokePaint.color = primaryColor
+                strokePaint.strokeWidth = 2.2f * scale
+                cvs.drawLine(cx - s * 0.35f, cy + s * 0.30f, cx - s * 0.50f, cy + s * 0.68f, strokePaint)
+                cvs.drawLine(cx + s * 0.02f, cy + s * 0.30f, cx - s * 0.13f, cy + s * 0.68f, strokePaint)
+                cvs.drawLine(cx + s * 0.38f, cy + s * 0.30f, cx + s * 0.23f, cy + s * 0.68f, strokePaint)
+            }
+            DeskBuddyWeatherCondition.STORM -> {
+                solidPaint.color = coreColor
+                rectTmp.set(cx - s * 0.70f, cy - s * 0.38f, cx + s * 0.70f, cy + s * 0.10f)
+                cvs.drawRoundRect(rectTmp, 4f * scale, 4f * scale, solidPaint)
+                strokePaint.color = Color.rgb(255, 214, 68)
+                strokePaint.strokeWidth = 2.4f * scale
+                pathTmp.reset()
+                pathTmp.moveTo(cx + s * 0.10f, cy + s * 0.10f)
+                pathTmp.lineTo(cx - s * 0.15f, cy + s * 0.42f)
+                pathTmp.lineTo(cx + s * 0.12f, cy + s * 0.42f)
+                pathTmp.lineTo(cx - s * 0.08f, cy + s * 0.78f)
+                cvs.drawPath(pathTmp, strokePaint)
+            }
+            DeskBuddyWeatherCondition.SNOW -> {
+                strokePaint.color = Color.WHITE
+                strokePaint.strokeWidth = 2.0f * scale
+                for (i in 0 until 3) {
+                    val ang = i * (PI / 3.0)
+                    cvs.drawLine(
+                        cx - (cos(ang) * s * 0.60f).toFloat(),
+                        cy - (sin(ang) * s * 0.60f).toFloat(),
+                        cx + (cos(ang) * s * 0.60f).toFloat(),
+                        cy + (sin(ang) * s * 0.60f).toFloat(),
+                        strokePaint
+                    )
+                }
+            }
+        }
+    }
+
+    private fun drawMusicHeadphonesBack(
+        cvs: Canvas,
+        primaryColor: Int,
+        coreColor: Int,
+        pulse: Float,
+        driftX: Float,
+        driftY: Float
+    ) {
+        val cx = TEX_WIDTH * 0.50f + driftX
+        val cy = TEX_HEIGHT * 0.50f + driftY
+        // Headband arch arching gracefully above the OLED eyes
+        rectTmp.set(cx - 216f, cy - 134f, cx + 216f, cy + 78f)
+        glowStrokePaint.color = Color.argb(105, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        glowStrokePaint.strokeWidth = 14f
+        cvs.drawArc(rectTmp, 188f, 164f, false, glowStrokePaint)
+
+        strokePaint.color = primaryColor
+        strokePaint.strokeWidth = 8f
+        cvs.drawArc(rectTmp, 188f, 164f, false, strokePaint)
+
+        strokePaint.color = coreColor
+        strokePaint.strokeWidth = 2.6f
+        cvs.drawArc(rectTmp, 196f, 148f, false, strokePaint)
+
+        // Glowing side earcups
+        for (dir in floatArrayOf(-1f, 1f)) {
+            val ex = cx + dir * 218f
+            val ey = cy + 4f
+            rectTmp.set(ex - 16f, ey - 38f, ex + 16f, ey + 38f)
+            glowPaint.color = Color.argb((80 + pulse * 60).toInt(), Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+            cvs.drawRoundRect(rectTmp, 12f, 12f, glowPaint)
+            solidPaint.color = Color.rgb(12, 24, 38)
+            cvs.drawRoundRect(rectTmp, 12f, 12f, solidPaint)
+            strokePaint.color = primaryColor
+            strokePaint.strokeWidth = 3.5f
+            cvs.drawRoundRect(rectTmp, 12f, 12f, strokePaint)
+        }
+    }
+
+    private fun drawIdleActivityForeground(
+        cvs: Canvas,
+        activity: DeskBuddyIdleActivity,
+        nowMs: Long,
+        primaryColor: Int,
+        coreColor: Int,
+        pulse: Float,
+        driftX: Float,
+        driftY: Float
+    ) {
+        when (activity) {
+            DeskBuddyIdleActivity.COFFEE_BREAK -> {
+                val mx = TEX_WIDTH * 0.84f + driftX
+                val my = TEX_HEIGHT * 0.77f + driftY
+                val cupColor = Color.rgb(255, 196, 92)
+                glowPaint.color = Color.argb(75, 255, 180, 64)
+                rectTmp.set(mx - 20f, my - 12f, mx + 20f, my + 20f)
+                cvs.drawRoundRect(rectTmp, 6f, 6f, glowPaint)
+
+                // Mug body + handle
+                solidPaint.color = cupColor
+                rectTmp.set(mx - 15f, my - 8f, mx + 15f, my + 16f)
+                cvs.drawRoundRect(rectTmp, 5f, 5f, solidPaint)
+                strokePaint.color = cupColor
+                strokePaint.strokeWidth = 4f
+                rectTmp.set(mx + 10f, my - 3f, mx + 23f, my + 10f)
+                cvs.drawArc(rectTmp, -90f, 180f, false, strokePaint)
+
+                // Animated rising pixel steam curls
+                val phase = (nowMs % 1600L) / 1600f
+                solidPaint.color = Color.argb((180 * (1f - phase)).toInt().coerceIn(40, 200), 255, 236, 188)
+                for (i in -1..1) {
+                    val sx = mx + i * 7f + sin(phase * 6.28f + i) * 2.5f
+                    val sy = my - 16f - phase * 18f - abs(i) * 4f
+                    cvs.drawCircle(sx, sy, 2.8f, solidPaint)
+                }
+            }
+            DeskBuddyIdleActivity.MUSIC_HEADPHONES -> {
+                val bounce = sin(nowMs * 0.008).toFloat() * 6f
+                textPaint.textSize = 24f
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.color = coreColor
+                cvs.drawText("♪", TEX_WIDTH * 0.14f + driftX, TEX_HEIGHT * 0.25f + bounce + driftY, textPaint)
+                textPaint.color = primaryColor
+                cvs.drawText("♫", TEX_WIDTH * 0.86f + driftX, TEX_HEIGHT * 0.28f - bounce + driftY, textPaint)
+                textPaint.textAlign = Paint.Align.LEFT
+            }
+            DeskBuddyIdleActivity.COUNTING_SHEEP -> {
+                val hopPhase = (nowMs % 3200L) / 3200f
+                val sx = TEX_WIDTH * 0.24f + hopPhase * (TEX_WIDTH * 0.52f) + driftX
+                val arcHop = sin(hopPhase * PI).toFloat() * 34f
+                val sy = TEX_HEIGHT * 0.80f - arcHop + driftY
+
+                // Tiny OLED fence in the center
+                val fx = TEX_WIDTH * 0.50f + driftX
+                val fy = TEX_HEIGHT * 0.84f + driftY
+                strokePaint.color = Color.argb(135, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+                strokePaint.strokeWidth = 3f
+                cvs.drawLine(fx - 12f, fy - 12f, fx - 12f, fy + 8f, strokePaint)
+                cvs.drawLine(fx + 12f, fy - 12f, fx + 12f, fy + 8f, strokePaint)
+                cvs.drawLine(fx - 18f, fy - 5f, fx + 18f, fy - 5f, strokePaint)
+
+                // Cute fluffy pixel sheep
+                glowPaint.color = Color.argb(80, 210, 232, 255)
+                cvs.drawCircle(sx, sy, 14f, glowPaint)
+                solidPaint.color = Color.rgb(228, 240, 255)
+                cvs.drawCircle(sx, sy, 8.5f, solidPaint)
+                cvs.drawCircle(sx - 6f, sy + 2f, 6f, solidPaint)
+                cvs.drawCircle(sx + 5f, sy + 2f, 6f, solidPaint)
+                // Head + tiny legs
+                solidPaint.color = Color.rgb(165, 198, 235)
+                cvs.drawCircle(sx + 10f, sy - 2f, 4.2f, solidPaint)
+                strokePaint.color = Color.rgb(180, 210, 245)
+                strokePaint.strokeWidth = 2.4f
+                cvs.drawLine(sx - 4f, sy + 7f, sx - 4f, sy + 13f, strokePaint)
+                cvs.drawLine(sx + 4f, sy + 7f, sx + 4f, sy + 13f, strokePaint)
+            }
+            DeskBuddyIdleActivity.WATER_GLASS -> {
+                val gx = TEX_WIDTH * 0.84f + driftX
+                val gy = TEX_HEIGHT * 0.76f + driftY
+                val waterCyan = Color.rgb(56, 218, 255)
+                val fillPhase = (nowMs % 2800L) / 2800f
+                val fillFrac = 0.35f + 0.48f * (0.5f - 0.5f * cos(fillPhase * 2f * PI.toFloat()))
+
+                glowPaint.color = Color.argb(75, 56, 218, 255)
+                rectTmp.set(gx - 20f, gy - 22f, gx + 20f, gy + 22f)
+                cvs.drawRoundRect(rectTmp, 8f, 8f, glowPaint)
+
+                // Water level inside glass
+                val liquidTop = gy + 16f - fillFrac * 28f
+                solidPaint.color = Color.argb(210, 56, 218, 255)
+                rectTmp.set(gx - 12f, liquidTop, gx + 12f, gy + 16f)
+                cvs.drawRoundRect(rectTmp, 3f, 3f, solidPaint)
+
+                // Glass outline
+                strokePaint.color = coreColor
+                strokePaint.strokeWidth = 3.2f
+                pathTmp.reset()
+                pathTmp.moveTo(gx - 16f, gy - 18f)
+                pathTmp.lineTo(gx - 13f, gy + 18f)
+                pathTmp.lineTo(gx + 13f, gy + 18f)
+                pathTmp.lineTo(gx + 16f, gy - 18f)
+                cvs.drawPath(pathTmp, strokePaint)
+
+                // Falling droplet
+                val dropY = gy - 32f + fillPhase * 18f
+                solidPaint.color = waterCyan
+                cvs.drawCircle(gx, dropY, 3.2f, solidPaint)
+            }
+            DeskBuddyIdleActivity.EYE_REST_20 -> {
+                val ex = TEX_WIDTH * 0.50f + driftX
+                val ey = TEX_HEIGHT * 0.84f + driftY
+                val mint = Color.rgb(64, 242, 182)
+                val breath = 0.5f + 0.5f * sin(nowMs * 0.003).toFloat()
+                glowPaint.color = Color.argb((60 + breath * 55).toInt(), 64, 242, 182)
+                rectTmp.set(ex - 58f, ey - 16f, ex + 58f, ey + 16f)
+                cvs.drawRoundRect(rectTmp, 16f, 16f, glowPaint)
+                solidPaint.color = Color.rgb(8, 26, 22)
+                cvs.drawRoundRect(rectTmp, 16f, 16f, solidPaint)
+                strokePaint.color = mint
+                strokePaint.strokeWidth = 2.6f
+                cvs.drawRoundRect(rectTmp, 16f, 16f, strokePaint)
+
+                textPaint.textSize = 15.5f
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.color = Color.rgb(208, 255, 240)
+                cvs.drawText("20·20·20", ex, ey + 5.5f, textPaint)
+                textPaint.textAlign = Paint.Align.LEFT
+            }
+            DeskBuddyIdleActivity.NONE -> Unit
+        }
+    }
+
+    private fun drawEyeAccessory(
+        cvs: Canvas,
+        accessory: DeskBuddyAccessory,
+        gazeX: Float,
+        gazeY: Float,
+        primaryColor: Int,
+        coreColor: Int,
+        pulse: Float,
+        driftX: Float,
+        driftY: Float
+    ) {
+        val eyeGx = gazeX * 12f
+        val eyeGy = -gazeY * 7f
+        when (accessory) {
+            DeskBuddyAccessory.SUNGLASSES -> {
+                val leftCx = TEX_WIDTH * 0.34f + eyeGx
+                val rightCx = TEX_WIDTH * 0.66f + eyeGx
+                val cy = TEX_HEIGHT * 0.50f + eyeGy
+                val lensW = 78f
+                val lensH = 44f
+
+                for (lx in floatArrayOf(leftCx, rightCx)) {
+                    rectTmp.set(lx - lensW, cy - lensH, lx + lensW, cy + lensH)
+                    solidPaint.color = Color.argb(215, 6, 12, 22)
+                    cvs.drawRoundRect(rectTmp, 18f, 24f, solidPaint)
+                    strokePaint.color = primaryColor
+                    strokePaint.strokeWidth = 4.2f
+                    cvs.drawRoundRect(rectTmp, 18f, 24f, strokePaint)
+
+                    // Cool diagonal lens reflection
+                    strokePaint.color = Color.argb(145, Color.red(coreColor), Color.green(coreColor), Color.blue(coreColor))
+                    strokePaint.strokeWidth = 4.5f
+                    cvs.drawLine(lx - 42f, cy - 22f, lx - 14f, cy - 34f, strokePaint)
+                    cvs.drawLine(lx - 46f, cy - 6f, lx - 2f, cy - 28f, strokePaint)
+                }
+                // Bridge & side arms
+                strokePaint.color = primaryColor
+                strokePaint.strokeWidth = 6f
+                cvs.drawLine(leftCx + lensW - 2f, cy - 16f, rightCx - lensW + 2f, cy - 16f, strokePaint)
+                cvs.drawLine(leftCx - lensW, cy - 14f, leftCx - lensW - 32f, cy - 22f, strokePaint)
+                cvs.drawLine(rightCx + lensW, cy - 14f, rightCx + lensW + 32f, cy - 22f, strokePaint)
+            }
+            DeskBuddyAccessory.CYBER_VISOR -> {
+                val cx = TEX_WIDTH * 0.50f + eyeGx * 0.7f
+                val cy = TEX_HEIGHT * 0.50f + eyeGy * 0.7f
+                val halfW = 198f
+                val halfH = 46f
+                rectTmp.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+
+                glowPaint.color = Color.argb((70 + pulse * 45).toInt(), Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+                cvs.drawRoundRect(rectTmp, 22f, 22f, glowPaint)
+
+                solidPaint.color = Color.argb(82, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+                cvs.drawRoundRect(rectTmp, 22f, 22f, solidPaint)
+
+                strokePaint.color = primaryColor
+                strokePaint.strokeWidth = 3.8f
+                cvs.drawRoundRect(rectTmp, 22f, 22f, strokePaint)
+
+                // Thin HUD scan strip across visor
+                val scanY = cy - halfH * 0.45f + pulse * (halfH * 0.90f)
+                strokePaint.color = Color.argb(120, Color.red(coreColor), Color.green(coreColor), Color.blue(coreColor))
+                strokePaint.strokeWidth = 1.8f
+                cvs.drawLine(cx - halfW + 14f, scanY, cx + halfW - 14f, scanY, strokePaint)
+            }
+            DeskBuddyAccessory.HEADBAND -> {
+                val cx = TEX_WIDTH * 0.50f + driftX
+                val cy = TEX_HEIGHT * 0.25f + driftY
+                val halfW = 186f
+                pathTmp.reset()
+                pathTmp.moveTo(cx - halfW, cy + 12f)
+                pathTmp.quadTo(cx, cy - 14f, cx + halfW, cy + 12f)
+
+                glowStrokePaint.color = Color.argb(95, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+                glowStrokePaint.strokeWidth = 24f
+                cvs.drawPath(pathTmp, glowStrokePaint)
+
+                strokePaint.color = primaryColor
+                strokePaint.strokeWidth = 18f
+                cvs.drawPath(pathTmp, strokePaint)
+
+                strokePaint.color = coreColor
+                strokePaint.strokeWidth = 4.2f
+                cvs.drawPath(pathTmp, strokePaint)
+
+                // Trailing ribbons on right side
+                strokePaint.color = primaryColor
+                strokePaint.strokeWidth = 6.5f
+                cvs.drawLine(cx + halfW - 4f, cy + 12f, cx + halfW + 24f, cy + 28f, strokePaint)
+                cvs.drawLine(cx + halfW - 6f, cy + 16f, cx + halfW + 18f, cy + 40f, strokePaint)
+            }
+            DeskBuddyAccessory.SANTA_HAT -> {
+                // Perched above right eye (below mini clock/weather line at y=34)
+                val hx = TEX_WIDTH * 0.67f + driftX
+                val hy = 102f + driftY
+                val hatRed = Color.rgb(232, 46, 68)
+                glowPaint.color = Color.argb(80, 232, 46, 68)
+                cvs.drawCircle(hx + 6f, hy - 26f, 44f, glowPaint)
+
+                pathTmp.reset()
+                pathTmp.moveTo(hx - 62f, hy)
+                pathTmp.lineTo(hx + 18f, hy - 56f)
+                pathTmp.lineTo(hx + 64f, hy - 18f)
+                pathTmp.lineTo(hx + 56f, hy + 2f)
+                pathTmp.close()
+                solidPaint.color = hatRed
+                cvs.drawPath(pathTmp, solidPaint)
+
+                // White fluffy brim
+                solidPaint.color = Color.rgb(244, 248, 255)
+                rectTmp.set(hx - 68f, hy - 8f, hx + 62f, hy + 10f)
+                cvs.drawRoundRect(rectTmp, 9f, 9f, solidPaint)
+
+                // Pompom tip
+                cvs.drawCircle(hx + 64f, hy - 20f, 12f, solidPaint)
+            }
+            DeskBuddyAccessory.NONE -> Unit
+        }
+    }
+
+    private fun drawMusicBeatSpectrum(
+        cvs: Canvas,
+        nowMs: Long,
+        micLevel: Float,
+        beatLevel: Float,
+        primaryColor: Int,
+        coreColor: Int,
+        driftX: Float,
+        driftY: Float
+    ) {
+        val barCount = 18
+        val totalWidth = 420f
+        val startX = TEX_WIDTH * 0.50f - totalWidth * 0.5f + driftX
+        val baseY = TEX_HEIGHT - 12f + driftY
+        val step = totalWidth / barCount
+        val energy = max(micLevel * 0.9f, beatLevel).coerceIn(0.08f, 1.0f)
+
+        for (i in 0 until barCount) {
+            val centerFactor = 1f - abs(i - (barCount - 1) * 0.5f) / (barCount * 0.55f)
+            val wave = 0.52f + 0.48f * sin(nowMs * 0.015 + i * 0.72).toFloat()
+            val h = (6f + energy * 38f * centerFactor * wave).coerceIn(5f, 46f)
+            val bx = startX + i * step + step * 0.5f
+
+            rectTmp.set(bx - 6.5f, baseY - h, bx + 6.5f, baseY)
+            glowPaint.color = Color.argb(85, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+            cvs.drawRoundRect(rectTmp, 3f, 3f, glowPaint)
+
+            solidPaint.color = if (h > 28f) coreColor else primaryColor
+            cvs.drawRoundRect(rectTmp, 3f, 3f, solidPaint)
+        }
+    }
+
+    private fun drawTalkingMouth(
+        cvs: Canvas,
+        style: DeskBuddyStyle,
+        mouthOpen: Float,
+        primaryColor: Int,
+        coreColor: Int
+    ) {
+        val cx = TEX_WIDTH * 0.50f
+        val cy = TEX_HEIGHT * 0.77f
+        glowPaint.color = Color.argb(95, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+
+        when (style) {
+            DeskBuddyStyle.PIXEL_OLED -> {
+                val widthCells = 5
+                val step = 12f
+                val startX = cx - (widthCells - 1) * step * 0.5f
+                solidPaint.color = coreColor
+                for (i in 0 until widthCells) {
+                    val distCenter = abs(i - 2)
+                    val h = ((1.2f - distCenter * 0.35f) * 14f * mouthOpen).coerceAtLeast(5f)
+                    val px = startX + i * step
+                    rectTmp.set(px - 4.5f, cy - h * 0.5f, px + 4.5f, cy + h * 0.5f)
+                    cvs.drawRoundRect(rectTmp, 2.5f, 2.5f, solidPaint)
+                }
+            }
+            DeskBuddyStyle.ALITA_CYBER_EYES -> {
+                val halfW = 22f + mouthOpen * 10f
+                val halfH = 4f + mouthOpen * 8f
+                pathTmp.reset()
+                pathTmp.moveTo(cx - halfW, cy)
+                pathTmp.lineTo(cx, cy - halfH)
+                pathTmp.lineTo(cx + halfW, cy)
+                pathTmp.lineTo(cx, cy + halfH)
+                pathTmp.close()
+                cvs.drawPath(pathTmp, glowPaint)
+                solidPaint.color = coreColor
+                cvs.drawPath(pathTmp, solidPaint)
+            }
+            DeskBuddyStyle.VECTOR_SMOOTH -> {
+                // ESP32-S3 style glowing rounded oval mouth below the eyes
+                val halfW = 16f + mouthOpen * 10f
+                val halfH = 6f + mouthOpen * 9f
+                rectTmp.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+                cvs.drawOval(rectTmp, glowPaint)
+                solidPaint.shader = RadialGradient(
+                    cx,
+                    cy,
+                    halfW * 1.1f,
+                    coreColor,
+                    primaryColor,
+                    Shader.TileMode.CLAMP
+                )
+                cvs.drawOval(rectTmp, solidPaint)
+                solidPaint.shader = null
+            }
+        }
     }
 
     companion object {

@@ -213,7 +213,7 @@ fun SettingsScreen(
                             LanguageSection(state = state, viewModel = settingsViewModel)
                         }
                         SettingsCard {
-                            Live2dModelSection(state = state, viewModel = settingsViewModel)
+                            Live2dModelSection(state = state, viewModel = settingsViewModel, darkTheme = darkTheme)
                         }
                         SettingsCard {
                             AppearanceSection(

@@ -94,6 +94,14 @@ class SettingsManager(context: Context) {
     private val KEY_ACTIVE_LIVE2D_MODEL = stringPreferencesKey(SettingsKeys.ACTIVE_LIVE2D_MODEL)
     private val KEY_TELEGRAM_ENABLED = booleanPreferencesKey(SettingsKeys.TELEGRAM_ENABLED)
     private val KEY_DISPLAY_MODE = stringPreferencesKey(SettingsKeys.DISPLAY_MODE)
+    private val KEY_DESK_BUDDY_AUTO_SWITCH = booleanPreferencesKey(SettingsKeys.DESK_BUDDY_AUTO_SWITCH)
+    private val KEY_DESK_BUDDY_ALITA_RELAY = booleanPreferencesKey(SettingsKeys.DESK_BUDDY_ALITA_RELAY)
+    private val KEY_DESK_BUDDY_BEEPS = booleanPreferencesKey(SettingsKeys.DESK_BUDDY_BEEPS)
+    private val KEY_DESK_BUDDY_WEATHER_CITY = stringPreferencesKey(SettingsKeys.DESK_BUDDY_WEATHER_CITY)
+    private val KEY_DESK_BUDDY_REMINDERS_JSON = stringPreferencesKey(SettingsKeys.DESK_BUDDY_REMINDERS_JSON)
+    private val KEY_DESK_BUDDY_OLED_COLOR = stringPreferencesKey(SettingsKeys.DESK_BUDDY_OLED_COLOR)
+    private val KEY_DESK_BUDDY_ACCESSORY = stringPreferencesKey(SettingsKeys.DESK_BUDDY_ACCESSORY)
+    private val KEY_DESK_BUDDY_WELLNESS = booleanPreferencesKey(SettingsKeys.DESK_BUDDY_WELLNESS)
 
     // ── Flows (响应式订阅) ────────────────────────────
 
@@ -218,6 +226,38 @@ class SettingsManager(context: Context) {
         prefs[KEY_DISPLAY_MODE] ?: SettingsKeys.Defaults.DISPLAY_MODE
     }
 
+    val deskBuddyAutoSwitchFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_AUTO_SWITCH] ?: SettingsKeys.Defaults.DESK_BUDDY_AUTO_SWITCH
+    }
+
+    val deskBuddyAlitaRelayFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_ALITA_RELAY] ?: SettingsKeys.Defaults.DESK_BUDDY_ALITA_RELAY
+    }
+
+    val deskBuddyBeepsFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_BEEPS] ?: SettingsKeys.Defaults.DESK_BUDDY_BEEPS
+    }
+
+    val deskBuddyWeatherCityFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_WEATHER_CITY] ?: SettingsKeys.Defaults.DESK_BUDDY_WEATHER_CITY
+    }
+
+    val deskBuddyRemindersJsonFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_REMINDERS_JSON] ?: SettingsKeys.Defaults.DESK_BUDDY_REMINDERS_JSON
+    }
+
+    val deskBuddyOledColorFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_OLED_COLOR] ?: SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR
+    }
+
+    val deskBuddyAccessoryFlow: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_ACCESSORY] ?: SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY
+    }
+
+    val deskBuddyWellnessFlow: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_DESK_BUDDY_WELLNESS] ?: SettingsKeys.Defaults.DESK_BUDDY_WELLNESS
+    }
+
     // ── 同步 getter（非 Flow 场景使用，如 Client 构造）──
     // 读取内存快照，全程无磁盘 IO；快照未就绪时返回空快照，各 getter 落到 Defaults，
     // 绝不在主线程阻塞读盘（首帧真实值由对应 Flow 就绪后修正）
@@ -290,6 +330,22 @@ class SettingsManager(context: Context) {
     fun getActiveLive2dModel(): String = currentPrefs()[KEY_ACTIVE_LIVE2D_MODEL] ?: SettingsKeys.Defaults.ACTIVE_LIVE2D_MODEL
     fun isTelegramEnabled(): Boolean = currentPrefs()[KEY_TELEGRAM_ENABLED] ?: SettingsKeys.Defaults.TELEGRAM_ENABLED
     fun getDisplayMode(): String = currentPrefs()[KEY_DISPLAY_MODE] ?: SettingsKeys.Defaults.DISPLAY_MODE
+    fun isDeskBuddyAutoSwitchEnabled(): Boolean =
+        currentPrefs()[KEY_DESK_BUDDY_AUTO_SWITCH] ?: SettingsKeys.Defaults.DESK_BUDDY_AUTO_SWITCH
+    fun isDeskBuddyAlitaRelayEnabled(): Boolean =
+        currentPrefs()[KEY_DESK_BUDDY_ALITA_RELAY] ?: SettingsKeys.Defaults.DESK_BUDDY_ALITA_RELAY
+    fun isDeskBuddyBeepsEnabled(): Boolean =
+        currentPrefs()[KEY_DESK_BUDDY_BEEPS] ?: SettingsKeys.Defaults.DESK_BUDDY_BEEPS
+    fun getDeskBuddyWeatherCity(): String =
+        currentPrefs()[KEY_DESK_BUDDY_WEATHER_CITY] ?: SettingsKeys.Defaults.DESK_BUDDY_WEATHER_CITY
+    fun getDeskBuddyRemindersJson(): String =
+        currentPrefs()[KEY_DESK_BUDDY_REMINDERS_JSON] ?: SettingsKeys.Defaults.DESK_BUDDY_REMINDERS_JSON
+    fun getDeskBuddyOledColor(): String =
+        currentPrefs()[KEY_DESK_BUDDY_OLED_COLOR] ?: SettingsKeys.Defaults.DESK_BUDDY_OLED_COLOR
+    fun getDeskBuddyAccessory(): String =
+        currentPrefs()[KEY_DESK_BUDDY_ACCESSORY] ?: SettingsKeys.Defaults.DESK_BUDDY_ACCESSORY
+    fun isDeskBuddyWellnessEnabled(): Boolean =
+        currentPrefs()[KEY_DESK_BUDDY_WELLNESS] ?: SettingsKeys.Defaults.DESK_BUDDY_WELLNESS
 
     // ── 写入方法 ──────────────────────────────────────
     // edit 返回写入后的最新快照，随手更新缓存，保证同步 getter 读己之写
@@ -400,6 +456,38 @@ class SettingsManager(context: Context) {
 
     suspend fun setDisplayMode(mode: String) {
         cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DISPLAY_MODE] = mode }
+    }
+
+    suspend fun setDeskBuddyAutoSwitch(enabled: Boolean) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_AUTO_SWITCH] = enabled }
+    }
+
+    suspend fun setDeskBuddyAlitaRelay(enabled: Boolean) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_ALITA_RELAY] = enabled }
+    }
+
+    suspend fun setDeskBuddyBeeps(enabled: Boolean) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_BEEPS] = enabled }
+    }
+
+    suspend fun setDeskBuddyWeatherCity(city: String) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_WEATHER_CITY] = city.trim() }
+    }
+
+    suspend fun setDeskBuddyRemindersJson(json: String) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_REMINDERS_JSON] = json }
+    }
+
+    suspend fun setDeskBuddyOledColor(colorId: String) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_OLED_COLOR] = colorId }
+    }
+
+    suspend fun setDeskBuddyAccessory(accessoryId: String) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_ACCESSORY] = accessoryId }
+    }
+
+    suspend fun setDeskBuddyWellness(enabled: Boolean) {
+        cachedPrefs = dataStore.edit { prefs -> prefs[KEY_DESK_BUDDY_WELLNESS] = enabled }
     }
 
     /** 清除所有设置（恢复出厂）。 */

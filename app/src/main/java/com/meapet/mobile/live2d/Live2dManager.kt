@@ -41,6 +41,9 @@ class Live2dManager private constructor() {
         /** 发送分区消息。可由任意线程调用。 */
         fun emitTapMessage(text: String) {
             _tapMessage.tryEmit(text)
+            if (text.isNotBlank()) {
+                instance?.notifyDeskBuddySpeaking(2_600L)
+            }
         }
     }
 
@@ -68,6 +71,80 @@ class Live2dManager private constructor() {
     @Volatile
     private var dragY = 0f
 
+    // ── Desk Buddy Companion Runtime State ──
+    @Volatile var deskBuddyAutoSwitch: Boolean = true
+    @Volatile var deskBuddyAlitaRelay: Boolean = true
+    @Volatile var deskBuddyClockPinned: Boolean = false
+    @Volatile var deskBuddyFocusActive: Boolean = false
+    @Volatile var deskBuddyManualStyleOffset: Int = 0
+    @Volatile var deskBuddyBatteryPct: Int = -1
+    @Volatile var deskBuddyLangCode: String = "fr"
+    @Volatile var deskBuddyBeepsEnabled: Boolean = true
+    @Volatile var deskBuddyMicActive: Boolean = false
+    @Volatile var deskBuddyMicLevel: Float = 0f
+    @Volatile var deskBuddyWeatherTempC: Int? = null
+    @Volatile var deskBuddyWeatherCondition: DeskBuddyWeatherCondition? = null
+    @Volatile var deskBuddyNextReminderSummary: String = ""
+    @Volatile var deskBuddyManualActivity: DeskBuddyIdleActivity? = null
+    @Volatile var deskBuddyPreferredAccent: DeskBuddyAccent = DeskBuddyAccent.AUTO
+    @Volatile var deskBuddyAccessory: DeskBuddyAccessory = DeskBuddyAccessory.NONE
+    @Volatile var deskBuddyGuardArmed: Boolean = false
+    @Volatile var deskBuddyGuardArmedAtMs: Long = 0L
+    @Volatile var deskBuddyGuardAlertActive: Boolean = false
+    @Volatile var deskBuddyGuardLastAlertAtMs: Long = 0L
+    @Volatile var deskBuddyBeatVisualizer: Boolean = false
+    @Volatile var deskBuddyBeatLevel: Float = 0f
+    @Volatile var deskBuddyWellnessOverride: DeskBuddyIdleActivity? = null
+    @Volatile var deskBuddyWellnessUntilMs: Long = 0L
+    @Volatile private var deskBuddyImuTiltX: Float = 0f
+    @Volatile private var deskBuddyImuTiltY: Float = 0f
+    @Volatile private var deskBuddySpeakingUntilMs: Long = 0L
+    @Volatile var deskBuddyIsSpeakingChecker: (() -> Boolean)? = null
+
+    data class DeskBuddyGuardAlert(
+        val timeHm: String,
+        val isAudioTrigger: Boolean
+    )
+
+    private val _guardAlertFlow = MutableSharedFlow<DeskBuddyGuardAlert>(extraBufferCapacity = 4)
+    val guardAlertFlow = _guardAlertFlow.asSharedFlow()
+
+    fun setImuTilt(x: Float, y: Float) {
+        deskBuddyImuTiltX = x.coerceIn(-1f, 1f)
+        deskBuddyImuTiltY = y.coerceIn(-1f, 1f)
+    }
+
+    fun notifyDeskBuddySpeaking(durationMs: Long = 3_200L) {
+        deskBuddySpeakingUntilMs = android.os.SystemClock.uptimeMillis() + durationMs.coerceAtLeast(300L)
+    }
+
+    fun triggerGuardAlert(isAudioTrigger: Boolean) {
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        if (!deskBuddyGuardArmed) return
+        // 2-second grace window after arming so finger tap doesn't trip the accelerometer
+        if (nowMs - deskBuddyGuardArmedAtMs < 2_200L) return
+        if (nowMs - deskBuddyGuardLastAlertAtMs < 4_500L) return
+        deskBuddyGuardLastAlertAtMs = nowMs
+        deskBuddyGuardAlertActive = true
+        triggerEmotion(Live2dEmotion.EMOTION_COLERE)
+        if (deskBuddyBeepsEnabled) {
+            DeskBuddySoundEngine.play(DeskBuddyBeepType.GUARD_ALARM, bypassCooldown = true)
+        }
+        val timeHm = DeskBuddyCompanionEngine.formatClockHm(java.time.LocalDateTime.now())
+        _guardAlertFlow.tryEmit(DeskBuddyGuardAlert(timeHm = timeHm, isAudioTrigger = isAudioTrigger))
+    }
+
+    fun showTransientWellnessActivity(activity: DeskBuddyIdleActivity, durationMs: Long = 12_000L) {
+        deskBuddyWellnessOverride = activity
+        deskBuddyWellnessUntilMs = android.os.SystemClock.uptimeMillis() + durationMs
+    }
+
+    fun cycleDeskBuddyStyle(): Int {
+        val next = (deskBuddyManualStyleOffset + 1) % 3
+        deskBuddyManualStyleOffset = next
+        return next
+    }
+
     private val projection = CubismMatrix44.create()
 
     data class EmotionRequest(val sequence: Long, val emotion: String)
@@ -93,6 +170,9 @@ class Live2dManager private constructor() {
         if (cleaned.isEmpty()) return
         val seq = emotionSequence.incrementAndGet()
         latestEmotionRef.set(EmotionRequest(sequence = seq, emotion = cleaned))
+        if (deskBuddyBeepsEnabled && activeSpec.renderType.isDeskBuddyEyes) {
+            DeskBuddySoundEngine.playForEmotion(cleaned)
+        }
     }
 
     /**
@@ -106,6 +186,9 @@ class Live2dManager private constructor() {
         lastTapEmotionSequence = seq
         lastTapEmotionMs = android.os.SystemClock.uptimeMillis()
         latestEmotionRef.set(EmotionRequest(sequence = seq, emotion = cleaned))
+        if (deskBuddyBeepsEnabled && activeSpec.renderType.isDeskBuddyEyes) {
+            DeskBuddySoundEngine.playForEmotion(cleaned)
+        }
     }
 
     /** Retourne la dernière demande d'émotion en attente (partagée entre l'écran principal et la fenêtre flottante). */
@@ -254,6 +337,38 @@ class Live2dManager private constructor() {
                     Log.d(TAG, "Emotion '${req.emotion}' applied on Desk Buddy OLED eyes")
                 }
             }
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            val isSpeakingNow = (deskBuddyIsSpeakingChecker?.invoke() == true) ||
+                nowMs < deskBuddySpeakingUntilMs
+            val effectiveActivity = if (deskBuddyWellnessOverride != null && nowMs < deskBuddyWellnessUntilMs) {
+                deskBuddyWellnessOverride
+            } else {
+                if (nowMs >= deskBuddyWellnessUntilMs) deskBuddyWellnessOverride = null
+                deskBuddyManualActivity
+            }
+            val renderOptions = DeskBuddyRenderOptions(
+                autoSwitchEnabled = deskBuddyAutoSwitch,
+                manualStyleOffset = deskBuddyManualStyleOffset,
+                clockPinned = deskBuddyClockPinned,
+                focusActive = deskBuddyFocusActive,
+                isSpeaking = isSpeakingNow,
+                batteryPct = deskBuddyBatteryPct,
+                imuTiltX = deskBuddyImuTiltX,
+                imuTiltY = deskBuddyImuTiltY,
+                langCode = deskBuddyLangCode,
+                micActive = deskBuddyMicActive,
+                micLevel = deskBuddyMicLevel,
+                weatherTempC = deskBuddyWeatherTempC,
+                weatherCondition = deskBuddyWeatherCondition,
+                nextReminderSummary = deskBuddyNextReminderSummary,
+                manualIdleActivity = effectiveActivity,
+                preferredAccent = deskBuddyPreferredAccent,
+                accessory = deskBuddyAccessory,
+                guardArmed = deskBuddyGuardArmed,
+                guardAlertActive = deskBuddyGuardAlertActive,
+                beatVisualizerActive = deskBuddyBeatVisualizer,
+                beatLevel = deskBuddyBeatLevel
+            )
             deskBuddyRenderer.draw(
                 viewWidth = width,
                 viewHeight = height,
@@ -262,7 +377,8 @@ class Live2dManager private constructor() {
                 dragY = dragY,
                 opacity = 1f,
                 isOverlay = false,
-                isImmersive = delegate.immersiveMode
+                isImmersive = delegate.immersiveMode,
+                options = renderOptions
             )
             return
         }

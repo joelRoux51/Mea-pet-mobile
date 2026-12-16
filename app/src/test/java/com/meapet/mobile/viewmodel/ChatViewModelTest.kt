@@ -398,4 +398,43 @@ class ChatViewModelTest {
         assertNull("发送新消息后快照应作废", vm.state.value.pendingUndo)
         verify(chatService, never()).restoreHistory(any())
     }
+
+    @Test
+    fun `deskBuddy color accessory guard beat and wellness events update state cleanly`() = runTest(dispatcher.scheduler) {
+        val vm = ChatViewModel(application)
+        vm.advance()
+
+        vm.onEvent(ChatEvent.CycleDeskBuddyOledColor)
+        dispatcher.scheduler.runCurrent()
+        assertEquals("ELECTRIC_CYAN", vm.state.value.deskBuddyOledColor)
+        verifyBlocking(settingsManager) { setDeskBuddyOledColor("ELECTRIC_CYAN") }
+
+        vm.onEvent(ChatEvent.CycleDeskBuddyAccessory)
+        dispatcher.scheduler.runCurrent()
+        assertEquals("SUNGLASSES", vm.state.value.deskBuddyAccessory)
+        verifyBlocking(settingsManager) { setDeskBuddyAccessory("SUNGLASSES") }
+
+        vm.onEvent(ChatEvent.ToggleDeskBuddyGuard)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.state.value.deskBuddyGuardArmed)
+        assertNotNull(vm.state.value.characterBubble)
+
+        vm.onEvent(ChatEvent.ToggleDeskBuddyGuard)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(false, vm.state.value.deskBuddyGuardArmed)
+
+        vm.onEvent(ChatEvent.ToggleDeskBuddyBeatVisualizer)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.state.value.deskBuddyBeatVisualizer)
+        assertTrue(vm.state.value.deskBuddyMicActive)
+
+        vm.onEvent(ChatEvent.SetDeskBuddyMicActive(false))
+        dispatcher.scheduler.runCurrent()
+        assertEquals(false, vm.state.value.deskBuddyBeatVisualizer)
+        assertEquals(false, vm.state.value.deskBuddyMicActive)
+
+        vm.onEvent(ChatEvent.TriggerWellnessCheck(isHydration = false))
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.state.value.characterBubble?.text?.contains("20-20-20") == true)
+    }
 }

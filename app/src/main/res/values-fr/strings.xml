@@ -136,6 +136,40 @@
     <string name="live2d_desk_buddy_vector_name">Desk Buddy Vectoriel / EMO (OLED)</string>
     <string name="live2d_desk_buddy_alita_name">Desk Buddy Manga-Robot (OLED)</string>
     <string name="live2d_desk_buddy_oled_badge">Yeux OLED fond noir pur · Réactions aux notifications</string>
+    <string name="desk_buddy_auto_switch_label">Switch auto d\'apparence &amp; horloge</string>
+    <string name="desk_buddy_auto_switch_desc">Alterne régulièrement les styles d\'yeux, couleurs OLED et affiche la grande horloge</string>
+    <string name="desk_buddy_alita_relay_label">Discussions spontanées via Alita</string>
+    <string name="desk_buddy_alita_relay_desc">Donne l\'heure, lance de petits messages spontanés et passe par Alita par moments</string>
+    <string name="desk_buddy_beeps_label">Bips robotiques rétro</string>
+    <string name="desk_buddy_beeps_desc">Synthétise de petits bips style Vector / EMO selon les émotions et le toucher</string>
+    <string name="desk_buddy_weather_city_label">Ville pour la météo (optionnel)</string>
+    <string name="desk_buddy_weather_city_hint">Auto selon fuseau horaire (ex. Paris)</string>
+    <string name="desk_buddy_weather_city_save">Valider</string>
+    <string name="desk_buddy_hud_clock">Horloge</string>
+    <string name="desk_buddy_hud_style">Style : %1$s</string>
+    <string name="desk_buddy_hud_auto">Auto</string>
+    <string name="desk_buddy_hud_alita">Alita</string>
+    <string name="desk_buddy_hud_focus">Focus %1$s</string>
+    <string name="desk_buddy_hud_talk">Coucou</string>
+    <string name="desk_buddy_hud_return">Desk Buddy</string>
+    <string name="desk_buddy_hud_mic">Mic</string>
+    <string name="desk_buddy_hud_briefing">Briefing</string>
+    <string name="desk_buddy_hud_reminders">Rappels</string>
+    <string name="desk_buddy_hud_activity">Occup. : %1$s</string>
+    <string name="desk_buddy_activity_auto">Auto</string>
+    <string name="desk_buddy_activity_coffee">Café</string>
+    <string name="desk_buddy_activity_music">Musique</string>
+    <string name="desk_buddy_activity_sheep">Moutons</string>
+    <string name="desk_buddy_reminders_title">Météo &amp; Rappels du jour</string>
+    <string name="desk_buddy_weather_loading">Chargement de la météo…</string>
+    <string name="desk_buddy_reminders_add_hint">Nouveau rappel…</string>
+    <string name="desk_buddy_reminders_time_hint">HH:mm</string>
+    <string name="desk_buddy_reminders_add_btn">Ajouter</string>
+    <string name="desk_buddy_reminders_empty">Aucun rappel prévu pour aujourd\'hui.</string>
+    <string name="desk_buddy_reminders_calendar_badge">Agenda</string>
+    <string name="desk_buddy_reminders_grant_calendar">Synchroniser l\'agenda Android</string>
+    <string name="desk_buddy_reminders_briefing_btn">Briefing Alita</string>
+    <string name="desk_buddy_reminders_refresh_btn">Actualiser</string>
     <string name="live2d_import_zip">Importer un modèle (.zip)</string>
     <string name="live2d_importing">Importation du modèle…</string>
     <string name="live2d_active_badge">Actif</string>
@@ -158,7 +192,7 @@
     <string name="display_mode_normal_title">Normal</string>
     <string name="display_mode_normal_desc">Personnage en haut, discussion classique en bas</string>
     <string name="display_mode_immersive_title">Plein écran Immersif</string>
-    <string name="display_mode_immersive_desc">Personnage 100% hauteur sur fond noir pur et chat translucide flottant</string>
+    <string name="display_mode_immersive_desc" formatted="false">Personnage 100% hauteur sur fond noir pur et chat translucide flottant</string>
     <string name="display_mode_floating_title">Fenêtre flottante</string>
     <string name="display_mode_floating_desc">Afficher le personnage par-dessus les autres applications</string>
 
@@ -340,4 +374,27 @@
     <string name="api_err_server_detail">%1$s\n(Serveur : %2$s)</string>
     <string name="log_share_subject">Journaux MeaPet %1$s</string>
     <string name="log_share_chooser">Partager les journaux avec le développeur</string>
+
+    <!-- Desk Buddy Personnalisation, Gardien, Rythme & Bien-être -->
+    <string name="desk_buddy_color_section_label">Couleur des yeux OLED</string>
+    <string name="desk_buddy_color_auto">Auto</string>
+    <string name="desk_buddy_color_cyan">Cyan</string>
+    <string name="desk_buddy_color_periwinkle">Pervenche</string>
+    <string name="desk_buddy_color_mint">Menthe</string>
+    <string name="desk_buddy_color_amber">Ambre</string>
+    <string name="desk_buddy_color_matrix">Matrix</string>
+    <string name="desk_buddy_color_pink">Rose Cyber</string>
+    <string name="desk_buddy_accessory_section_label">Accessoire OLED</string>
+    <string name="desk_buddy_acc_none">Aucun</string>
+    <string name="desk_buddy_acc_sunglasses">Lunettes</string>
+    <string name="desk_buddy_acc_santa">Bonnet Noël</string>
+    <string name="desk_buddy_acc_headband">Bandeau</string>
+    <string name="desk_buddy_acc_visor">Visière Cyber</string>
+    <string name="desk_buddy_wellness_label">Rappels bien-être</string>
+    <string name="desk_buddy_wellness_desc">Rappels eau &amp; règle 20-20-20 avec animations OLED</string>
+    <string name="desk_buddy_hud_guard">Gardien</string>
+    <string name="desk_buddy_hud_beat">Rythme</string>
+    <string name="desk_buddy_hud_color">Couleur : %1$s</string>
+    <string name="desk_buddy_hud_accessory">Acc : %1$s</string>
+    <string name="desk_buddy_hud_wellness">Santé</string>
 </resources>
